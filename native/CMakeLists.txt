@@ -159,6 +159,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
+    src/widescreen.c
     src/backend_d3d11.c
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c

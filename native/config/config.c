@@ -48,7 +48,9 @@ static const char *const T_RES[] = { "1x  640x480 (Native)", "2x  1280x960", "3x
 static const int V_RES[] = { 1, 2, 3, 4, 5 };
 static const char *const T_OFFON[] = { "Off", "On" };
 static const int V_OFFON[] = { 0, 1 };
-static const char *const T_STRETCH[] = { "Off (4:3)", "On (fills window)" };
+static const char *const T_STRETCH[] = { "Off (keeps shape)", "On (fills window)" };
+static const char *const T_ASPECT[] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
+static const int V_ASPECT[] = { 0, 1, 2, 3 };
 static const char *const T_FPS[] = { "30", "60 (original)", "120", "144", "240", "Uncapped (up to 360)" };
 static const int V_FPS[] = { 30, 60, 120, 144, 240, 360 };
 static const char *const T_AA[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
@@ -56,10 +58,11 @@ static const int V_AA[] = { 1, 2, 4, 8 };
 static const char *const T_ANISO[] = { "Off", "2x", "4x", "8x", "16x" };
 static const int V_ANISO[] = { 1, 2, 4, 8, 16 };
 
-#define NVIDEO 7
+#define NVIDEO 8
 static const VideoOpt VIDEO[NVIDEO] = {
     { "Render Scale",       "resolution_scale", 5, T_RES,     V_RES,    0 },
     { "Fullscreen",         "fullscreen",       2, T_OFFON,   V_OFFON,  1 },
+    { "Aspect Ratio",       "aspect",           4, T_ASPECT,  V_ASPECT, 0 },
     { "Stretch image",      "stretch",          2, T_STRETCH, V_OFFON,  0 },
     { "VSync",              "vsync",            2, T_OFFON,   V_OFFON,  0 },
     { "Frame Rate",         "frame_rate",       6, T_FPS,     V_FPS,    1 },
@@ -416,7 +419,7 @@ static void make_ui(HWND h)
     s_vpage[s_nv++] = mk("STATIC", "Video options. These are the same as the game's F1 menu; set them here before you start the game.",
                          SS_LEFT, 30, 52, 540, 36, 0, f);
     for (i = 0; i < NVIDEO; i++) {
-        int y = 100 + i * 44, j;
+        int y = 96 + i * 40, j;
         s_vpage[s_nv++] = mk("STATIC", VIDEO[i].label, SS_LEFT, 40, y + 4, 180, 22, 0, f);
         s_vcombo[i] = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 230, y, 320, 200, ID_VIDEO0 + i, f);
         for (j = 0; j < VIDEO[i].count; j++)
@@ -425,7 +428,7 @@ static void make_ui(HWND h)
         s_vpage[s_nv++] = s_vcombo[i];
     }
     s_vpage[s_nv++] = mk("STATIC", "Fullscreen starts the game in a borderless full-screen window. Stretch image fills the window "
-                                   "instead of keeping the 4:3 picture shape. Render Scale multiplies the size the game is drawn at: 1x is the Xbox's native 640x480. "
+                                   "instead of keeping the picture shape. Render Scale multiplies the size the game is drawn at: 1x is the Xbox's native 640x480. "
                                    "Frame Rate raises the game above its original 60 frames a second (game speed stays the same; Uncapped is limited only by your PC).",
                          SS_LEFT, 30, 428, 540, 56, 0, f);
 

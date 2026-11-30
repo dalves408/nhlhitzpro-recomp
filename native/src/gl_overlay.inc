@@ -10,13 +10,14 @@
 #include "gl_overlay_font.h"
 extern volatile int nhl_input_block;
 extern void xbox_set_vblank_hz(unsigned hz);
-enum{IT_RES,IT_FS,IT_STRETCH,IT_VSYNC,IT_FPS,IT_AA,IT_ANISO,IT_HIRES,IT_CLOSE,IT_QUIT,SET_ITEMS};
+enum{IT_RES,IT_FS,IT_ASPECT,IT_STRETCH,IT_VSYNC,IT_FPS,IT_AA,IT_ANISO,IT_HIRES,IT_CLOSE,IT_QUIT,SET_ITEMS};
 static const unsigned SET_FPS_HZ[6]={30,60,120,144,240,0};
-static const char *const SET_LABEL[SET_ITEMS]={"Render Scale","Fullscreen","Stretch image","VSync","Frame Rate","Anti-aliasing","Anisotropic filter","Hi-res textures","Close menu","Quit game"};
+static const char *const SET_LABEL[SET_ITEMS]={"Render Scale","Fullscreen","Aspect Ratio","Stretch image","VSync","Frame Rate","Anti-aliasing","Anisotropic filter","Hi-res textures","Close menu","Quit game"};
 static const char *const SET_RES[5]={"1x  640x480 (Native)","2x  1280x960","3x  1920x1440","4x  2560x1920","5x  3200x2400"};
 static const char *const SET_OFFON[2]={"Off","On"};
 static const char *const SET_ANISO[5]={"Off","2x","4x","8x","16x"};
-static const char *const SET_STRETCH[2]={"Off (4:3)","On (fills window)"};
+static const char *const SET_STRETCH[2]={"Off (keeps shape)","On (fills window)"};
+static const char *const SET_ASPECT[NHL_WS_MODES]={"4:3 (original)","16:9 widescreen","16:10 widescreen","21:9 ultrawide"};
 static const char *const SET_AA[4]={"Off","2x MSAA","4x MSAA","8x MSAA"};
 static const char *const SET_FPS[6]={"30","60 (original)","120","144","240","Uncapped"};
 static int ov_mode;            /* 0 none, 1 quit prompt, 2 settings, 3 restart prompt (item 25) */
@@ -62,6 +63,23 @@ static const char *env_injected[16];static int env_injected_n;
 static void env_default(const char *name,int v){char b[32];snprintf(b,sizeof b,"%d",v);
     if(!getenv(name)&&env_injected_n<16)env_injected[env_injected_n++]=name;setenv(name,b,0);}
 static int fps_index(int hz){int best=0,bd=1<<30;if(hz>=360)hz=0;for(int i=0;i<6;i++){int d=abs((int)SET_FPS_HZ[i]-hz);if(d<bd){bd=d;best=i;}}return best;}
+/* The largest rectangle of the picture's shape (4:3, or the chosen widescreen one) in a w x h area. */
+static void ov_fit_image(int w,int h,int *vw,int *vh)
+{int n,d;nhl_ws_ratio(&n,&d);*vw=w;*vh=w*d/n;if(*vh>h){*vh=h;*vw=h*n/d;}if(s_stretch){*vw=w;*vh=h;}}
+/* A normal window keeps its height and takes the shape's width (less height if that does not
+ * fit the screen); a fullscreen one keeps its size and the picture is fitted into it. */
+static void ov_window_shape(void)
+{
+    if(SDL_GetWindowFlags(window)&(SDL_WINDOW_FULLSCREEN_DESKTOP|SDL_WINDOW_MAXIMIZED))return;
+    int w,h,n,d;SDL_Rect r;SDL_GetWindowSize(window,&w,&h);nhl_ws_ratio(&n,&d);w=h*n/d;
+#ifdef HITZ_SDL3
+    int have=SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window),&r);
+#else
+    int have=SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(window),&r)==0;
+#endif
+    if(have&&r.w>640&&w>r.w){w=r.w;h=w*d/n;}   /* WSLg once reported a 640-wide screen: not believed */
+    SDL_SetWindowSize(window,w,h);fprintf(stderr,"[GL] window %dx%d (screen room %dx%d)\n",w,h,have?r.w:0,have?r.h:0);
+}
 /* Before init() reads its environment: settings.ini fills in what is not set. */
 static void ov_settings_load(void)
 {
@@ -80,6 +98,7 @@ static void ov_settings_load(void)
      if(!present_env){env_default("RECOMP_PRESENT_HZ",(int)SET_FPS_HZ[s_fpsi]);
         if(SET_FPS_HZ[s_fpsi]&&SET_FPS_HZ[s_fpsi]!=60)xbox_set_vblank_hz(SET_FPS_HZ[s_fpsi]);}}
     s_stretch=cfg_get("stretch",0)!=0;
+    nhl_ws_set(cfg_get("aspect",0));if(nhl_ws_mode())ov_window_shape();
     s_hires=getenv("RECOMP_HIRES")?atoi(getenv("RECOMP_HIRES"))!=0:cfg_get_s("textures","enabled",0)!=0;s_hires_boot=s_hires;
     {const char *rs=getenv("RECOMP_RENDER_SCALE");int sc=rs?atoi(rs):cfg_get("resolution_scale",1);if(sc<2&&s_hires){s_hires=0;cfg_put_s("textures","enabled",0);}}   /* item 27: 1x means hi-res off */
 }
@@ -114,12 +133,12 @@ static int set_disabled(int i){return i==IT_HIRES&&(s_scale_cfg<2||!hitz_gl_pack
 static int set_count(int i)
 {
     switch(i){case IT_RES:case IT_ANISO:return 5;case IT_FPS:return 6;
-    case IT_AA:return 4;case IT_FS:case IT_STRETCH:case IT_VSYNC:case IT_HIRES:return 2;}return 0;
+    case IT_AA:return 4;case IT_ASPECT:return NHL_WS_MODES;case IT_FS:case IT_STRETCH:case IT_VSYNC:case IT_HIRES:return 2;}return 0;
 }
 static int set_get(int i)
 {
     switch(i){case IT_RES:return s_scale_cfg-1;case IT_FS:return (SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN_DESKTOP)?1:0;
-    case IT_STRETCH:return s_stretch;case IT_VSYNC:return s_vsync;case IT_FPS:return s_fpsi;case IT_ANISO:return aniso_index();case IT_AA:return msaa_want>=8?3:msaa_want>=4?2:msaa_want>=2?1:0;case IT_HIRES:return s_hires;}
+    case IT_ASPECT:return nhl_ws_mode();case IT_STRETCH:return s_stretch;case IT_VSYNC:return s_vsync;case IT_FPS:return s_fpsi;case IT_ANISO:return aniso_index();case IT_AA:return msaa_want>=8?3:msaa_want>=4?2:msaa_want>=2?1:0;case IT_HIRES:return s_hires;}
     return 0;
 }
 static const char *set_text(int i)
@@ -127,7 +146,7 @@ static const char *set_text(int i)
     static char b[96];int v=set_get(i);
     switch(i){
     case IT_RES:return SET_RES[v];
-    case IT_STRETCH:return SET_STRETCH[v];case IT_FPS:return SET_FPS[v];case IT_ANISO:return SET_ANISO[v];
+    case IT_ASPECT:return SET_ASPECT[v];case IT_STRETCH:return SET_STRETCH[v];case IT_FPS:return SET_FPS[v];case IT_ANISO:return SET_ANISO[v];
     case IT_FS:case IT_VSYNC:return SET_OFFON[v];case IT_AA:return SET_AA[v];
     case IT_HIRES:{   /* JOJO item 24: plain On/Off when it matches this session's pack state */
         if(s_scale_cfg<2)return "Off (Needs 2x+)";   /* item 27: everything applies live */
@@ -141,6 +160,7 @@ static void set_put(int i,int v)
     case IT_RES:s_scale_cfg=v+1;cfg_put("resolution_scale",s_scale_cfg);scale_want=(unsigned)s_scale_cfg;
         if(s_scale_cfg<2&&s_hires){s_hires=0;cfg_put_s("textures","enabled",0);hitz_gl_pack_set_live(0);textures_flush();}break;   /* 1x turns hi-res off */   /* item 27: targets rebuilt after this frame */
     case IT_FS:SDL_SetWindowFullscreen(window,v?SDL_WINDOW_FULLSCREEN_DESKTOP:0);cfg_put("fullscreen",v);break;
+    case IT_ASPECT:nhl_ws_set(v);cfg_put("aspect",v);ov_window_shape();break;
     case IT_STRETCH:s_stretch=v;cfg_put("stretch",v);break;
     case IT_VSYNC:s_vsync=v;cfg_put("vsync",v);ov_apply_swap();break;
     case IT_FPS:s_fpsi=v;present_hz=SET_FPS_HZ[v];cfg_put("frame_rate",(int)SET_FPS_HZ[v]);xbox_set_vblank_hz(SET_FPS_HZ[v]?SET_FPS_HZ[v]:60);ov_apply_swap();break;
@@ -233,8 +253,8 @@ static void ov_draw(int cw,int ch)
         for(int i=0;i<2;i++){float bx=i?dx+dw/2+dh/20:dx+dw/2-bw-dh/20;int on=ov_qsel==i;
             ov_rect(bx,by,bx+bw,by+bh,on?0xFF7A00:0x343C4E,1);{const char *bl=i?"YES":rs?"LATER":"NO";ov_text(1,bl,ov_fit(1,bl,dh*0.15f*1.25f,bw-bh*0.4f),bx,bx+bw,by+bh/2,1,on?0x0A0A0E:0xC8D2E1);}}
     }else{
-        float rh=ch*7/100.f;if(rh<22)rh=22;float dw=rh*17;if(dw>cw*0.95f){dw=cw*0.95f;rh=dw/17;}
-        float dh=rh*13.3f,dx=(cw-dw)/2,dy=(ch-dh)/2,in=dh/40+2;
+        float rh=ch*6.5f/100.f;if(rh<22)rh=22;float dw=rh*17;if(dw>cw*0.95f){dw=cw*0.95f;rh=dw/17;}
+        float dh=rh*14.3f,dx=(cw-dw)/2,dy=(ch-dh)/2,in=dh/52+2;
         ov_rect(dx,dy,dx+dw,dy+dh,0xFF7A00,1);ov_rect(dx+in,dy+in,dx+dw-in,dy+dh-in,0x0E1628,1);
         ov_text(0,"SETTINGS",ov_fit(0,"SETTINGS",rh*0.8f*1.05f,dw-2*rh/3),dx,dx+dw,dy+rh/4+rh*0.525f,1,0xFFFFFF);
         for(int i=0;i<SET_ITEMS;i++){int sel=i==ov_sel,dis=set_disabled(i);char buf[128];
@@ -342,7 +362,7 @@ static int ov_event(const SDL_Event *e)
 }
 static void ov_blit_frame(Target *r,int w,int h)
 {
-    int vw=w,vh=w*3/4;if(vh>h){vh=h;vw=h*4/3;}if(s_stretch){vw=w;vh=h;}
+    int vw,vh;ov_fit_image(w,h,&vw,&vh);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);bound_framebuffer=~0u;glDisable(GL_SCISSOR_TEST);glColorMask(1,1,1,1);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);state_valid=0;
     glBindFramebuffer(GL_READ_FRAMEBUFFER,r->fbo);glBlitFramebuffer(0,0,r->w*scale,r->h*scale,(w-vw)/2,(h+vh)/2,(w+vw)/2,(h-vh)/2,GL_COLOR_BUFFER_BIT,GL_LINEAR);
 }

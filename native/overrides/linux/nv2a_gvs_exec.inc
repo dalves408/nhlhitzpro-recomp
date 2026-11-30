@@ -204,6 +204,14 @@ static int gvs_try_impl(void)
         return 0;
     if (s_bcount)
         return gvs_fail(GF_STATE, n);
+    if (ws_candidate()) {   /* widescreen reworks screen art, which needs the CPU's vertices */
+        Nv2aVshOutput first, last;
+        memset(&first, 0, sizeof first);
+        memset(&last, 0, sizeof last);
+        if (transform_vertex(s_gpu.idx[0], &first) && transform_vertex(s_gpu.idx[n - 1], &last)
+            && ws_flat_w(first.pos[3]) && ws_flat_w(last.pos[3]))
+            return gvs_fail(GF_STATE, n);
+    }
 
     switch (s_gpu.prim) {
     case NV_PRIM_TRIANGLES:      nidx = n - n % 3; break;

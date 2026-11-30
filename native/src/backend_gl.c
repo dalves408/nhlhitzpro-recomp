@@ -17,6 +17,7 @@
 #include "input/keyboard_sdl.h"
 #include "texture_content_hash.h"
 #include "gl_texture_pack.h"
+#include "widescreen.h"
 #include "linux_performance.h"
 #include "linux_gpu_wait.h"
 
@@ -688,7 +689,7 @@ static void flip(void)
            (area==current_area&&candidate->uses>r->uses))r=candidate;
     }
     if(r)resolve(r);
-    if(r){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);int vw=w,vh=w*3/4;if(vh>h){vh=h;vw=h*4/3;}if(s_stretch){vw=w;vh=h;}
+    if(r){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);int vw,vh;ov_fit_image(w,h,&vw,&vh);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);bound_framebuffer=~0u;glDisable(GL_SCISSOR_TEST);glColorMask(1,1,1,1);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);state_valid=0;
         glBindFramebuffer(GL_READ_FRAMEBUFFER,r->fbo);glBlitFramebuffer(0,0,r->w*scale,r->h*scale,(w-vw)/2,(h+vh)/2,(w+vw)/2,(h-vh)/2,GL_COLOR_BUFFER_BIT,GL_LINEAR);
         const char *dump=getenv("RECOMP_GL_CAPTURE_PREFIX"),*every=getenv("RECOMP_GL_CAPTURE_EVERY");

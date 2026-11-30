@@ -2316,6 +2316,8 @@ static void rc_sig_log(int textured, const Nv2aRenderState *rs)
 
 /* `textured`: the batch carried texture coordinates, so the bound texture is
  * part of it. */
+#include "../nhl_ws2d.inc"
+
 static void backend_flush(int textured)
 {
     Nv2aSurface surf;
@@ -2325,6 +2327,10 @@ static void backend_flush(int textured)
 
     if (!s_bcount)
         return;
+    ws_apply(textured);                    /* widescreen: keep menus and HUD in shape */
+    if (!s_bcount)
+        return;
+    ws_note_target();
     current_surface(&surf);
     current_render_state(&rs);
     rc_sig_log(textured, &rs);
@@ -2361,6 +2367,7 @@ static void backend_flush_gvs(uint32_t nidx)
     Nv2aTexture tex;
     Nv2aBatch batch;
 
+    ws_note_target();
     current_surface(&surf);
     current_render_state(&rs);
     s_bcount = nidx;                       /* rc_sig_log counts triangles from it */
@@ -4603,6 +4610,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 uint32_t w = param & 0xFFFFu, h = param >> 16;
 
                 (void)pitch;
+                ws_note_surface(dma_resolve(dst));   /* widescreen: a screen copy */
                 s_blit_hook(dma_resolve(src), dma_resolve(dst), w, h);
             }
         }

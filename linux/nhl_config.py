@@ -72,15 +72,17 @@ def key_name(vk):
 
 T_RES = ["1x  640x480 (Native)", "2x  1280x960", "3x  1920x1440", "4x  2560x1920", "5x  3200x2400"]
 T_OFFON = ["Off", "On"]
-T_STRETCH = ["Off (4:3)", "On (fills window)"]
+T_STRETCH = ["Off (keeps shape)", "On (fills window)"]
+T_ASPECT = ["4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide"]
 T_FPS = ["30", "60 (original)", "120", "144", "240", "Uncapped"]
 T_AA = ["Off", "2x MSAA", "4x MSAA", "8x MSAA"]
 T_ANISO = ["Off", "2x", "4x", "8x", "16x"]
-V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240, 0]; V_AA = [1, 2, 4, 8]; V_ANISO = [1, 2, 4, 8, 16]
+V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240, 0]; V_AA = [1, 2, 4, 8]; V_ANISO = [1, 2, 4, 8, 16]; V_ASPECT = [0, 1, 2, 3]
 # label, key, texts, values, default index, available on Linux
 VIDEO = [
     ("Render Scale", "resolution_scale", T_RES, V_RES, 0, True),
     ("Fullscreen", "fullscreen", T_OFFON, V_OFFON, 1, True),
+    ("Aspect Ratio", "aspect", T_ASPECT, V_ASPECT, 0, True),
     ("Stretch image", "stretch", T_STRETCH, V_OFFON, 0, True),
     ("VSync", "vsync", T_OFFON, V_OFFON, 0, True),
     ("Frame Rate", "frame_rate", T_FPS, V_FPS, 1, True),
@@ -126,7 +128,7 @@ class App:
             c = ttk.Combobox(vf, values=texts if ok else ["Not available on Linux"], state="readonly" if ok else "disabled", width=34)
             c.place(x=220, y=y); self.combos.append(c)
         ttk.Label(vf, text="Fullscreen starts the game in a borderless full-screen window. Stretch image fills the window "
-                  "instead of keeping the 4:3 shape. Hi-res textures need Render Scale 2x or higher. Changes made in the game's F1 menu apply at once.",
+                  "instead of keeping the picture shape. Hi-res textures need Render Scale 2x or higher. Changes made in the game's F1 menu apply at once.",
                   wraplength=540).place(x=20, y=64 + len(VIDEO) * 40 + 6)
         ttk.Label(tf, text="Hi-res texture pack. Each kind can be switched off on its own.", wraplength=540).place(x=20, y=14)
         self.tex = []; self.texcb = []

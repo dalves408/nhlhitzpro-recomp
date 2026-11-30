@@ -39,6 +39,7 @@
 #include <string.h>
 #include "nv2a_backend.h"
 #include "nv2a_pbx.h"        /* project: combiner state for batches that have it */
+#include "widescreen.h"
 
 /* Graphics thread (RECOMP_GFX_THREAD, on by default): the executor only records each draw, clear, flip and
  * blit; this back end's own thread replays them. s_async says so; while a recorded draw is replayed the
@@ -201,7 +202,8 @@ static int s_q_cw, s_q_ch, s_q_ox, s_q_oy; /* what was last drawn */
  * line, Left/Right (or Enter) change it, Esc or F1 close it; the mouse works too. Choices
  * are saved at once in <install folder>\data\settings.ini, [display]:
  *   resolution_scale = 1..5   internal resolution, a multiple of the Xbox's 640x480
- *   vsync, anisotropy (1, 2, 4, 8, 16), fullscreen (see want_fullscreen_at_start) */
+ *   vsync, anisotropy (1, 2, 4, 8, 16), fullscreen (see want_fullscreen_at_start),
+ *   aspect = 0..3 (4:3, 16:9, 16:10, 21:9; see widescreen.h) */
 static int s_scale = 1;           /* internal resolution: 1..5 x the Xbox's 640x480 */
 static int s_scale_applied = 1;   /* the scale the render targets in g.rt were made at */
 static int s_aniso = 1;           /* anisotropic filtering: 1 (off), 2, 4, 8, 16 */
@@ -209,12 +211,12 @@ static int s_set_active, s_set_sel, s_set_armed;
 extern volatile int nhl_input_block;           /* usb_gamepad.c override: the game sees neutral pads */
 static int s_pad_valid, s_unblock_wait;   /* controller 1 driving the overlay / waiting for its buttons to be released */
 static DWORD s_unblock_t;
-static RECT s_set_row[10];
+static RECT s_set_row[11];     /* SET_ITEMS */
 static int s_ztex_flush;          /* zeta_as_texture: drop its cached copies */
 static void rt_reset_all(void);
 static int s_msaa = 1;            /* F1 anti-aliasing: 1 (off), 2, 4, 8 samples */
 static int s_msaa_applied = 1;
-static int s_stretch;             /* F1 "Stretch image": fill the window instead of the 4:3 shape */
+static int s_stretch;             /* F1 "Stretch image": fill the window instead of keeping the picture's shape */
 static int s_fpsi;                /* F1 "Frame Rate": index into SET_FPS_HZ */
 static int s_hires = 1;           /* F1 "Hi-res textures" (settings.ini [textures] enabled) */
 static int s_cat_on[5] = { 1, 1, 1, 1, 1 };   /* texture pack folders rink, logos, jerseys, glow, other (config.exe Textures tab) */
@@ -349,8 +351,8 @@ static int msaa_effective(void)
     return cache[want];
 }
 
-#define SET_ITEMS 10
-enum { IT_RES, IT_FS, IT_STRETCH, IT_VSYNC, IT_FPS, IT_AA, IT_ANISO, IT_HIRES, IT_CLOSE, IT_QUIT };
+#define SET_ITEMS 11
+enum { IT_RES, IT_FS, IT_ASPECT, IT_STRETCH, IT_VSYNC, IT_FPS, IT_AA, IT_ANISO, IT_HIRES, IT_CLOSE, IT_QUIT };
 
 static int cfg_path(char *out, size_t n)
 {
@@ -398,6 +400,7 @@ static void settings_load(void)
     s_msaa = a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 1;
     s_msaa_applied = s_msaa;
     s_stretch = cfg_get("stretch", 0) != 0;
+    nhl_ws_set(cfg_get("aspect", 0));
     {   /* the game's frame rate is the rate of the display it is told it has; saved as that number of hertz */
         int hz = cfg_get("frame_rate", 60), i, best = 0, bd = 1 << 30;
         for (i = 0; i < 6; i++)
@@ -425,13 +428,14 @@ static void settings_load(void)
 }
 
 static const char *const SET_LABEL[SET_ITEMS] = {
-    "Render Scale", "Fullscreen", "Stretch image", "VSync", "Frame Rate", "Anti-aliasing", "Anisotropic filter", "Hi-res textures", "Close menu", "Quit game" };
+    "Render Scale", "Fullscreen", "Aspect Ratio", "Stretch image", "VSync", "Frame Rate", "Anti-aliasing", "Anisotropic filter", "Hi-res textures", "Close menu", "Quit game" };
 static const char *const SET_RES[5] = {
     "1x  640x480 (Native)", "2x  1280x960", "3x  1920x1440",
     "4x  2560x1920", "5x  3200x2400" };
 static const char *const SET_OFFON[2] = { "Off", "On" };
 static const char *const SET_ANISO[5] = { "Off", "2x", "4x", "8x", "16x" };
-static const char *const SET_STRETCH[2] = { "Off (4:3)", "On (fills window)" };
+static const char *const SET_STRETCH[2] = { "Off (keeps shape)", "On (fills window)" };
+static const char *const SET_ASPECT[NHL_WS_MODES] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
 static const char *const SET_FPS[6] = { "30", "60 (original)", "120", "144", "240", "Uncapped (up to 360)" };
 static const char *const SET_AA[4] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
 
@@ -447,6 +451,7 @@ static int set_count(int i)
     case IT_RES: case IT_ANISO: return 5;
     case IT_FPS: return 6;
     case IT_AA: return 4;
+    case IT_ASPECT: return NHL_WS_MODES;
     case IT_FS: case IT_STRETCH: case IT_VSYNC: return 2;
     case IT_HIRES: return set_disabled(IT_HIRES) ? 0 : 2;
     }
@@ -458,6 +463,7 @@ static int set_get(int i)
     switch (i) {
     case IT_RES: return s_scale - 1;
     case IT_FS: return s_fs ? 1 : 0;
+    case IT_ASPECT: return nhl_ws_mode();
     case IT_STRETCH: return s_stretch ? 1 : 0;
     case IT_VSYNC: return g.vsync ? 1 : 0;
     case IT_HIRES: return s_hires ? 1 : 0;
@@ -473,6 +479,7 @@ static const char *set_text(int i)
     int v = set_get(i);
     switch (i) {
     case IT_RES: return SET_RES[v];
+    case IT_ASPECT: return SET_ASPECT[v];
     case IT_STRETCH: return SET_STRETCH[v];
     case IT_FPS: return SET_FPS[v];
     case IT_AA: return SET_AA[v];
@@ -484,6 +491,7 @@ static const char *set_text(int i)
 }
 
 static void aspect_on_size(void);
+static void aspect_reshape(void);
 
 static void set_put(int i, int v)
 {
@@ -492,9 +500,10 @@ static void set_put(int i, int v)
         if ((s_scale >= 2) != (v + 1 >= 2)) s_tex_flush = 1;      /* the pack starts or stops being used */
         s_scale = v + 1; cfg_put("resolution_scale", s_scale); break;   /* applied by the next draw */
     case IT_FS: user_toggle_fullscreen(g.hwnd); break;
+    case IT_ASPECT: nhl_ws_set(v); cfg_put("aspect", v); aspect_reshape(); break;
     case IT_STRETCH:
         s_stretch = v; cfg_put("stretch", v);
-        if (!s_stretch && !s_fs) aspect_on_size();      /* back to the 4:3 window shape */
+        if (!s_stretch && !s_fs) aspect_on_size();      /* back to the picture's window shape */
         break;
     case IT_VSYNC: g.vsync = v; cfg_put("vsync", v); break;
     case IT_FPS: s_fpsi = v; cfg_put("frame_rate", (int)SET_FPS_HZ[v]); xbox_set_vblank_hz(SET_FPS_HZ[v]); break;
@@ -538,14 +547,14 @@ static void set_draw(void)
     px = (uint32_t *)bits;
     for (i = 0; i < cw * ch; i++) px[i] = 0x96000000u;
 
-    rh = ch * 7 / 100; if (rh < 22) rh = 22;
+    rh = ch * 65 / 1000; if (rh < 22) rh = 22;
     dw = rh * 17;
     if (dw > cw * 95 / 100) { dw = cw * 95 / 100; rh = dw / 17; }
-    dh = rh * 133 / 10;
+    dh = rh * 143 / 10;
     dx = (cw - dw) / 2; dy = (ch - dh) / 2;
     SetRect(&rr, dx, dy, dx + dw, dy + dh);
     br = CreateSolidBrush(RGB(255, 122, 0)); FillRect(mdc, &rr, br); DeleteObject(br);
-    InflateRect(&rr, -(dh / 40 + 2), -(dh / 40 + 2));          /* the quit prompt's frame */
+    InflateRect(&rr, -(dh / 52 + 2), -(dh / 52 + 2));          /* a frame thinner than the rows' margin */
     br = CreateSolidBrush(RGB(14, 22, 40)); FillRect(mdc, &rr, br); DeleteObject(br);
 
     SetBkMode(mdc, TRANSPARENT);
@@ -1057,6 +1066,15 @@ static int dpi_pct(HWND h)
     return d ? (int)(d * 100 / 96) : 100;
 }
 
+/* The window's client width for an image of this size: the chosen widescreen shape, else the image's. */
+static uint32_t image_client_w(uint32_t w, uint32_t h)
+{
+    int n, d;
+    if (!nhl_ws_mode()) return w;
+    nhl_ws_ratio(&n, &d);
+    return (h * (uint32_t)n + (uint32_t)d / 2) / (uint32_t)d;
+}
+
 static int ensure_swap(uint32_t w, uint32_t h)
 {
     HRESULT hr;
@@ -1064,7 +1082,7 @@ static int ensure_swap(uint32_t w, uint32_t h)
     if (g.swap && g.swap_w == w && g.swap_h == h) return 1;
     if (g.swap) {
         int pct = aspect_on() ? dpi_pct(g.hwnd) : 100;
-        RECT r = { 0, 0, (LONG)(w * pct / 100), (LONG)(h * pct / 100) };
+        RECT r = { 0, 0, (LONG)(image_client_w(w, h) * pct / 100), (LONG)(h * pct / 100) };
         if (g.back) { ID3D11Texture2D_Release(g.back); g.back = NULL; }
         hr = IDXGISwapChain_ResizeBuffers(g.swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) { logf_("ResizeBuffers 0x%08lX\n", (unsigned long)hr); return 0; }
@@ -1078,7 +1096,7 @@ static int ensure_swap(uint32_t w, uint32_t h)
         IDXGIFactory *fac = NULL;
         DXGI_SWAP_CHAIN_DESC sd;
         int pct = aspect_on() ? dpi_pct(g.hwnd) : 100;
-        RECT r = { 0, 0, (LONG)(w * pct / 100), (LONG)(h * pct / 100) };
+        RECT r = { 0, 0, (LONG)(image_client_w(w, h) * pct / 100), (LONG)(h * pct / 100) };
 
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
         if (!s_fs)                  /* fullscreen keeps the monitor-sized window */
@@ -3386,7 +3404,8 @@ static void sampler_report(LONG from, LONG to, const ThreadCpu *busy, int nbusy)
     }
 }
 
-/* RECOMP_ASPECT_4_3=1: keep the game's 4:3 shape whatever the window size. The swap chain
+/* RECOMP_ASPECT_4_3=1 (or a widescreen mode): keep the picture's shape (4:3, or the chosen
+ * widescreen one) whatever the window size. The swap chain
  * follows the window's client size (ResizeBuffers when it changes, polled every flip and on
  * WM_SIZE), and the game image is drawn, filtered, into the largest centred 4:3 rectangle, with
  * black bars elsewhere. Off: the 640x480 back buffer is copied and DXGI stretches it to the
@@ -3395,7 +3414,7 @@ static int aspect_on(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = getenv("RECOMP_ASPECT_4_3"); on = e && e[0] == '1'; }
-    return on;
+    return on || nhl_ws_mode();
 }
 
 /* RECOMP_F11_FULLSCREEN=1: F11 toggles borderless fullscreen on the window's monitor (a WS_POPUP
@@ -3508,10 +3527,12 @@ static void aspect_frame(HWND h, int *fw, int *fh, RECT *ins)
 
 #define ASP_MIN_W 320   /* smallest client: 320x240 */
 
-static int asp_h_of(int cw) { return (cw * 3 + 2) / 4; }
-static int asp_w_of(int ch) { return (ch * 4 + 1) / 3; }
+static int asp_h_of(int cw) { int n, d; nhl_ws_ratio(&n, &d); return (cw * d + n / 2) / n; }
+static int asp_w_of(int ch) { int n, d; nhl_ws_ratio(&n, &d); return (ch * n + d / 2) / d; }
+/* Is a cw x ch client at least as wide as the picture's shape? */
+static int asp_wider(int cw, int ch) { int n, d; nhl_ws_ratio(&n, &d); return cw * d >= ch * n; }
 
-/* Keep a 4:3 client no bigger than Windows lets a window be (SM_C?MAXTRACK), so the clamp
+/* Keep a client of the picture's shape no bigger than Windows lets a window be (SM_C?MAXTRACK), so the clamp
  * Windows applies afterwards never cuts one side off. */
 static void asp_cap(int fw, int fh, int *cw, int *ch)
 {
@@ -3538,7 +3559,7 @@ static void aspect_sizing(HWND h, int edge, RECT *rc)
     case WMSZ_TOP: case WMSZ_BOTTOM:
         cw = asp_w_of(ch); break;
     default:                                        /* corners */
-        if (cw * 3 >= ch * 4) ch = asp_h_of(cw); else cw = asp_w_of(ch);
+        if (asp_wider(cw, ch)) ch = asp_h_of(cw); else cw = asp_w_of(ch);
         break;
     }
     asp_cap(fw, fh, &cw, &ch);                      /* within the max track size */
@@ -3590,11 +3611,28 @@ static void aspect_poschanging(HWND h, WINDOWPOS *p)
     cw = p->cx - fw;
     ch = p->cy - fh;
     if (cw <= 0 || ch <= 0) return;
-    if (abs(cw * 3 - ch * 4) <= 4) return;          /* already 4:3 (to rounding) */
-    if (cw * 3 > ch * 4) cw = asp_w_of(ch); else ch = asp_h_of(cw);
+    if (abs(cw - asp_w_of(ch)) <= 1) return;        /* already that shape (to rounding) */
+    if (asp_wider(cw, ch)) cw = asp_w_of(ch); else ch = asp_h_of(cw);
     asp_cap(fw, fh, &cw, &ch);
     p->cx = cw + fw;
     p->cy = ch + fh;
+}
+
+/* The shape was changed in the F1 menu: a normal window keeps its height and takes the new
+ * width (less height if that does not fit the screen). Fullscreen, maximised and stretched
+ * windows keep their size and the picture is fitted into them. */
+static void aspect_reshape(void)
+{
+    RECT cr;
+    int fw, fh, cw, ch;
+    if (g.hwnd && !s_fs && !s_stretch && !IsZoomed(g.hwnd) && !IsIconic(g.hwnd) && GetClientRect(g.hwnd, &cr)) {
+        aspect_frame(g.hwnd, &fw, &fh, NULL);
+        ch = cr.bottom - cr.top;
+        cw = asp_w_of(ch);
+        asp_cap(fw, fh, &cw, &ch);
+        SetWindowPos(g.hwnd, NULL, 0, 0, cw + fw, ch + fh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    aspect_on_size();
 }
 
 static ID3D11RenderTargetView *s_asp_rtv;
@@ -3657,7 +3695,7 @@ static int aspect_init(void)
     return !s_asp_fail;
 }
 
-/* Draw r's image 4:3 into the window-sized back buffer and present. 0: not presented. */
+/* Draw r's image, in the chosen shape, into the window-sized back buffer and present. 0: not presented. */
 static int present_aspect(RenderTarget *r)
 {
     static int nfail;
@@ -3689,8 +3727,8 @@ static int present_aspect(RenderTarget *r)
         { s_asp_rtv = NULL; return 0; }
     if (!r->srv && FAILED(ID3D11Device_CreateShaderResourceView(g.dev, (ID3D11Resource *)r->tex, NULL, &r->srv)))
         { r->srv = NULL; return 0; }
-    vh = ch; vw = (ch * 4u + 1u) / 3u;                    /* largest 4:3 rectangle that fits */
-    if (vw > cw) { vw = cw; vh = (cw * 3u + 2u) / 4u; }
+    vh = ch; vw = (uint32_t)asp_w_of((int)ch);            /* largest rectangle of that shape that fits */
+    if (vw > cw) { vw = cw; vh = (uint32_t)asp_h_of((int)cw); }
     if (s_stretch) { vw = cw; vh = ch; }                  /* F1 "Stretch image": fill the window */
     ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 1, &s_asp_rtv, NULL);
     ID3D11DeviceContext_ClearRenderTargetView(g.ctx, s_asp_rtv, black);
