@@ -2816,14 +2816,20 @@ static int kernel_call_isr(uint32_t vector)
  * vblank misses its deadlines on the long gaps. */
 static long long kernel_clock_ms(void)
 {
-    static LARGE_INTEGER freq;
+    /* One multiply instead of two 64-bit divisions: this is read on every busy-bit
+     * acknowledgement and vblank check (several % of the executor thread). A double holds the
+     * counter exactly far beyond any uptime, so the milliseconds are the same. */
+    static double ms_per_tick;
     LARGE_INTEGER now;
 
-    if (!freq.QuadPart && !QueryPerformanceFrequency(&freq))
-        return (long long)GetTickCount64();
+    if (!ms_per_tick) {
+        LARGE_INTEGER freq;
+        if (!QueryPerformanceFrequency(&freq) || !freq.QuadPart)
+            return (long long)GetTickCount64();
+        ms_per_tick = 1000.0 / (double)freq.QuadPart;
+    }
     QueryPerformanceCounter(&now);
-    return (long long)(now.QuadPart / freq.QuadPart) * 1000
-           + (long long)(now.QuadPart % freq.QuadPart) * 1000 / freq.QuadPart;
+    return (long long)((double)now.QuadPart * ms_per_tick);
 }
 
 /* The vblank acknowledgement, done when the guest gives it.

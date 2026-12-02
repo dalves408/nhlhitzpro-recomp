@@ -1,38 +1,25 @@
 /* config.exe -- the player's settings program, installed next to the game.
  *
- * Video tab: the same options as the game's F1 menu, so they can be set before the game runs.
- * They are saved in <install folder>\data\settings.ini, [display], and read when the game starts.
- * Textures tab: switches for the hi-res texture pack (greyed out with a download button when it is not installed),
- * saved in settings.ini, [textures]: enabled and one key per kind of texture (rink, logos, jerseys, glow, other).
- * Controls tab: a keyboard remapper. Each Xbox control has a key and an alternate key, saved in
- * <install folder>\data\keymap.ini (see overrides/nhl_keymap.h). */
+ * Drawn by ../ui/nhl_ui.c like the game's F1 menu, in the look of the game's own menus.
+ * Video tab: the same options as the F1 menu, so they can be set before the game runs. Saved in
+ * <install folder>\data\settings.ini, [display], and read when the game starts.
+ * Controls tab: the keyboard remapper, <install folder>\data\keymap.ini (see overrides/nhl_keymap.h).
+ * Textures tab: switches for the hi-res texture pack (a download button when it is not installed), saved in
+ * settings.ini, [textures]: enabled and one key per kind of texture (rink, logos, jerseys, glow, other).
+ *
+ * Mouse: click a tab, a row's arrows, a key slot or a button; right click on a key slot clears it.
+ * Keyboard: arrows, Enter, Tab (next page), Delete (clear a key), Ctrl+S (save), Esc (close).
+ *
+ * config.exe /shot <file.bmp> <page 0-2> draws one page into a picture and exits (for checks). */
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
-#include "../overrides/nhl_data_dir.h"
-#include <commctrl.h>
-#include <stdio.h>
-#include <string.h>
 #include <shellapi.h>
-#include "../overrides/nhl_keymap.h"
-
-#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
-
-/* ---- keyboard actions (shared with the game through nhl_keymap.h) ---------------------------- */
-static const char *const IDS[NHL_KEYMAP_COUNT] = {
-#define X(id, label, k0, k1) #id,
-    NHL_KEYMAP(X)
-#undef X
-};
-static const char *const LABELS[NHL_KEYMAP_COUNT] = {
-#define X(id, label, k0, k1) label,
-    NHL_KEYMAP(X)
-#undef X
-};
-static const int DEFAULTS[NHL_KEYMAP_COUNT][2] = {
-#define X(id, label, k0, k1) { k0, k1 },
-    NHL_KEYMAP(X)
-#undef X
-};
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../ui/nhl_ui_gdi.h"
 
 /* ---- video options (the same as the game's F1 menu) ------------------------------------------- */
 typedef struct {
@@ -51,8 +38,8 @@ static const int V_OFFON[] = { 0, 1 };
 static const char *const T_STRETCH[] = { "Off (keeps shape)", "On (fills window)" };
 static const char *const T_ASPECT[] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
 static const int V_ASPECT[] = { 0, 1, 2, 3 };
-static const char *const T_FPS[] = { "30", "60 (original)", "120", "144", "240", "Uncapped (up to 360)" };
-static const int V_FPS[] = { 30, 60, 120, 144, 240, 360 };
+static const char *const T_FPS[] = { "30", "60 (original)", "120", "144", "240" };
+static const int V_FPS[] = { 30, 60, 120, 144, 240 };
 static const char *const T_AA[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
 static const int V_AA[] = { 1, 2, 4, 8 };
 static const char *const T_ANISO[] = { "Off", "2x", "4x", "8x", "16x" };
@@ -60,65 +47,47 @@ static const int V_ANISO[] = { 1, 2, 4, 8, 16 };
 
 #define NVIDEO 8
 static const VideoOpt VIDEO[NVIDEO] = {
-    { "Render Scale",       "resolution_scale", 5, T_RES,     V_RES,    0 },
+    { "Render scale",       "resolution_scale", 5, T_RES,     V_RES,    0 },
     { "Fullscreen",         "fullscreen",       2, T_OFFON,   V_OFFON,  1 },
-    { "Aspect Ratio",       "aspect",           4, T_ASPECT,  V_ASPECT, 0 },
+    { "Aspect ratio",       "aspect",           4, T_ASPECT,  V_ASPECT, 0 },
     { "Stretch image",      "stretch",          2, T_STRETCH, V_OFFON,  0 },
     { "VSync",              "vsync",            2, T_OFFON,   V_OFFON,  0 },
-    { "Frame Rate",         "frame_rate",       6, T_FPS,     V_FPS,    1 },
+    { "Frame rate",         "frame_rate",       5, T_FPS,     V_FPS,    1 },
     { "Anti-aliasing",      "msaa",             4, T_AA,      V_AA,     0 },
     { "Anisotropic filter", "anisotropy",       5, T_ANISO,   V_ANISO,  0 },
 };
 
-enum { ID_TAB = 100, ID_LIST, ID_CHANGE, ID_ALT, ID_CLEAR, ID_RESET, ID_SAVE, ID_CLOSE, ID_STATUS, ID_VIDEO0 = 200,
-       ID_TEX_MASTER = 300, ID_TEX_CAT0, ID_TEX_DL = 320 };
 enum { PAGE_VIDEO, PAGE_CONTROLS, PAGE_TEXTURES };
+static const char *const TABS[3] = { "VIDEO", "CONTROLS", "TEXTURES" };
+static const char *const VIDEO_HELP[NVIDEO] = {
+    "The size the game is drawn at. 1x is the Xbox's 640x480.",
+    "Starts the game in a borderless full-screen window.",
+    "Widescreen shows more rink. Menus keep their shape.",
+    "Fills the window instead of keeping the picture's shape.",
+    "Waits for the screen, which stops tearing.",
+    "Above 60 the game is smoother at the same speed.",
+    "Smooths jagged edges.",
+    "Keeps the ice and boards sharp at an angle." };
 
-/* ---- hi-res texture pack ------------------------------------------------------------------------ */
 #define NTEXCAT 5
 static const char *const TEX_KEY[NTEXCAT] = { "rink", "logos", "jerseys", "glow", "other" };
-static const char *const TEX_LABEL[NTEXCAT] = {
-    "Rink: ice, lines, boards, glass and the logo at center ice",
-    "Logos: team and league logos and other small art",
-    "Jerseys: jerseys, numbers and names",
-    "Glow: lights, spotlights and other soft glows",
-    "Other: player faces, arena details and the rest" };
+static const char *const TEX_LABEL[NTEXCAT] = { "Rink", "Logos", "Jerseys", "Glow", "Other" };
+static const char *const TEX_NOTE[NTEXCAT] = {
+    "ice, lines, boards, glass, center-ice logo", "team and league art", "jerseys, numbers, names",
+    "lights and spotlights", "faces, arena details, the rest" };
 #define TEX_URL "https://github.com/dalves408/nhlhitzpro-recomp/releases/tag/textures-1"
 static int s_tex_on = 1, s_tex_cat[NTEXCAT] = { 1, 1, 1, 1, 1 };
 static int s_tex_installed;
-static HWND s_tpage[16], s_tmaster, s_tcat[NTEXCAT], s_tdl, s_tinfo, s_tnote;
-static int s_nt;
 
-static int s_key[NHL_KEYMAP_COUNT][2];
+static unsigned char s_key[NHL_KEYMAP_COUNT][2];
 static int s_vsel[NVIDEO];                    /* chosen index of each video option */
 static int s_dirty;
-static int s_wait_row = -1, s_wait_slot;      /* waiting for a key press for this cell */
 static int s_page = PAGE_VIDEO;
-static HWND s_main, s_tab, s_list, s_status;
-static HWND s_vcombo[NVIDEO];
-static HWND s_vpage[16], s_cpage[16];         /* the controls shown on each tab */
-static int s_nv, s_nc;
-
-static void key_name(int vk, char *out, size_t n)
-{
-    LONG sc;
-    if (!vk) { snprintf(out, n, "(none)"); return; }
-    switch (vk) {
-    case VK_SHIFT:   snprintf(out, n, "Shift"); return;
-    case VK_CONTROL: snprintf(out, n, "Ctrl"); return;
-    case VK_BACK:    snprintf(out, n, "Backspace"); return;
-    case VK_RETURN:  snprintf(out, n, "Enter"); return;
-    case VK_SPACE:   snprintf(out, n, "Space"); return;
-    }
-    sc = (LONG)MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC) << 16;
-    switch (vk) {                                    /* the extended keys */
-    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN: case VK_PRIOR: case VK_NEXT:
-    case VK_END: case VK_HOME: case VK_INSERT: case VK_DELETE: case VK_DIVIDE: case VK_NUMLOCK:
-        sc |= 1L << 24;
-    }
-    if (!GetKeyNameTextA(sc, out, (int)n) || !out[0])
-        snprintf(out, n, "Key %d", vk);
-}
+static int s_sel = 0, s_col;                  /* see NuiSettings.sel */
+static int s_listen;                          /* the selected key slot waits for a key */
+static char s_msg[200];                       /* the footer line; "" shows the selected row's help */
+static NuiHits s_hits;
+static HWND s_main;
 
 /* Is there a picture in this folder or below it (three levels)? */
 static int has_pictures(const char *dir, int depth)
@@ -158,40 +127,24 @@ static int pack_installed(void)
     return 0;
 }
 
-static void ini_path(const char *name, char *out, size_t n, int create_dir)
+static void ini_path(const char *name, char *out, size_t n)
 {
-    (void)create_dir;                       /* nhl_data_dir makes the folder */
     if (!nhl_data_path(out, n, name))
         snprintf(out, n, "%s", name);
 }
 
 /* ---- load and save --------------------------------------------------------------------------- */
-static void load_keys(void)
-{
-    char path[MAX_PATH], key[48];
-    int i;
-    ini_path("keymap.ini", path, sizeof path, 0);
-    for (i = 0; i < NHL_KEYMAP_COUNT; i++) {
-        int k0, k1;
-        snprintf(key, sizeof key, "%s", IDS[i]);
-        k0 = (int)GetPrivateProfileIntA("keys", key, -1, path);
-        snprintf(key, sizeof key, "%s_alt", IDS[i]);
-        k1 = (int)GetPrivateProfileIntA("keys", key, -1, path);
-        s_key[i][0] = (k0 >= 0 && k0 < 256) ? k0 : DEFAULTS[i][0];
-        s_key[i][1] = (k1 >= 0 && k1 < 256) ? k1 : DEFAULTS[i][1];
-    }
-}
-
 static void load_video(void)
 {
     char path[MAX_PATH];
     int i, j;
-    ini_path("settings.ini", path, sizeof path, 0);
+    ini_path("settings.ini", path, sizeof path);
     for (i = 0; i < NVIDEO; i++) {
         int v = (int)GetPrivateProfileIntA("display", VIDEO[i].key, -1000, path);
         int pick = VIDEO[i].def;
         if (v != -1000) {                              /* the choice with the nearest stored number */
             int best = 1 << 30;
+            if (VIDEO[i].value == V_FPS && (v <= 0 || v > 240)) v = 240;   /* the old "Uncapped" */
             for (j = 0; j < VIDEO[i].count; j++) {
                 int d = abs(VIDEO[i].value[j] - v);
                 if (d < best) { best = d; pick = j; }
@@ -205,7 +158,7 @@ static void load_textures(void)
 {
     char path[MAX_PATH];
     int i;
-    ini_path("settings.ini", path, sizeof path, 0);
+    ini_path("settings.ini", path, sizeof path);
     s_tex_on = GetPrivateProfileIntA("textures", "enabled", 1, path) != 0;
     for (i = 0; i < NTEXCAT; i++) s_tex_cat[i] = GetPrivateProfileIntA("textures", TEX_KEY[i], 1, path) != 0;
     s_tex_installed = pack_installed();
@@ -215,26 +168,10 @@ static int save_textures(void)
 {
     char path[MAX_PATH];
     int i, ok;
-    ini_path("settings.ini", path, sizeof path, 1);
+    ini_path("settings.ini", path, sizeof path);
     ok = WritePrivateProfileStringA("textures", "enabled", s_tex_on ? "1" : "0", path);
     for (i = 0; i < NTEXCAT; i++)
         ok &= WritePrivateProfileStringA("textures", TEX_KEY[i], s_tex_cat[i] ? "1" : "0", path);
-    return ok;
-}
-
-static int save_keys(void)
-{
-    char path[MAX_PATH], key[48], val[16];
-    int i, ok = 1;
-    ini_path("keymap.ini", path, sizeof path, 1);
-    for (i = 0; i < NHL_KEYMAP_COUNT; i++) {
-        snprintf(key, sizeof key, "%s", IDS[i]);
-        snprintf(val, sizeof val, "%d", s_key[i][0]);
-        ok &= WritePrivateProfileStringA("keys", key, val, path);
-        snprintf(key, sizeof key, "%s_alt", IDS[i]);
-        snprintf(val, sizeof val, "%d", s_key[i][1]);
-        ok &= WritePrivateProfileStringA("keys", key, val, path);
-    }
     return ok;
 }
 
@@ -242,7 +179,7 @@ static int save_video(void)
 {
     char path[MAX_PATH], val[16];
     int i, ok = 1;
-    ini_path("settings.ini", path, sizeof path, 1);
+    ini_path("settings.ini", path, sizeof path);
     for (i = 0; i < NVIDEO; i++) {
         snprintf(val, sizeof val, "%d", VIDEO[i].value[s_vsel[i]]);
         ok &= WritePrivateProfileStringA("display", VIDEO[i].key, val, path);
@@ -250,312 +187,303 @@ static int save_video(void)
     return ok;
 }
 
-/* ---- the Controls tab -------------------------------------------------------------------------- */
-static void refresh_row(int i)
+/* ---- the screen ------------------------------------------------------------------------------ */
+static int cur_page(void)
 {
-    char t[64];
-    key_name(s_key[i][0], t, sizeof t);
-    ListView_SetItemText(s_list, i, 1, t);
-    key_name(s_key[i][1], t, sizeof t);
-    ListView_SetItemText(s_list, i, 2, t);
+    if (s_page == PAGE_CONTROLS) return NUI_PAGE_CONTROLS;
+    if (s_page == PAGE_TEXTURES) return s_tex_installed ? NUI_PAGE_TEXTURES : NUI_PAGE_NOPACK;
+    return NUI_PAGE_VIDEO;
 }
 
-static void refresh_all(void)
+/* rows that can be selected on this page; the buttons follow */
+static int row_count(void)
 {
+    if (s_page == PAGE_CONTROLS) return NUI_KEYS;
+    if (s_page == PAGE_TEXTURES) return s_tex_installed ? 1 + NTEXCAT : 1;
+    return NVIDEO;
+}
+
+/* the 4x pictures need Render Scale 2x or higher */
+static int tex_row_disabled(int i) { return s_vsel[0] == 0 || (i > 0 && !s_tex_on); }
+
+static void build(NuiSettings *u)
+{
+    static const char *const NOPACK[4] = {
+        "The hi-res texture pack is not installed.",
+        "It replaces the ice, boards, logos, jerseys and more with 4x sharper pictures.",
+        "Download it with the button, run its installer,",
+        "then open this program again." };
     int i;
-    for (i = 0; i < NHL_KEYMAP_COUNT; i++) refresh_row(i);
+    memset(u, 0, sizeof *u);
+    for (i = 0; i < 3; i++) u->tabs[i] = TABS[i];
+    u->ntabs = 3;
+    u->tab = s_page;
+    u->page = cur_page();
+    u->sel = s_sel;
+    u->col = s_col;
+    u->listening = s_listen;
+    u->keys = (const unsigned char (*)[2])s_key;
+    u->buttons[0] = "DEFAULTS"; u->buttons[1] = "SAVE"; u->buttons[2] = "CLOSE";
+    u->nbuttons = 3;
+    u->primary = s_dirty ? 1 : -1;
+    if (u->page == NUI_PAGE_VIDEO) {
+        for (i = 0; i < NVIDEO; i++) {
+            u->rows[i].label = VIDEO[i].label;
+            u->rows[i].value = VIDEO[i].text[s_vsel[i]];
+        }
+        u->nrows = NVIDEO;
+    } else if (u->page == NUI_PAGE_TEXTURES) {
+        for (i = 0; i <= NTEXCAT; i++) {
+            int on = i ? s_tex_cat[i - 1] : s_tex_on;
+            u->rows[i].label = i ? TEX_LABEL[i - 1] : "Hi-res textures";
+            u->rows[i].note = i ? TEX_NOTE[i - 1] : NULL;
+            u->rows[i].disabled = tex_row_disabled(i);
+            u->rows[i].value = s_vsel[0] == 0 && i == 0 ? "Needs 2x or higher" : on ? "On" : "Off";
+        }
+        u->nrows = 1 + NTEXCAT;
+    } else if (u->page == NUI_PAGE_NOPACK) {
+        for (i = 0; i < 4; i++) u->rows[i].label = NOPACK[i];
+        u->nrows = 4;
+    }
+    if (s_msg[0]) u->help = s_msg;
+    else if (s_page == PAGE_CONTROLS) u->help = "Click a slot, then press a key. Del clears it.";
+    else if (s_page == PAGE_VIDEO)
+        u->help = s_sel >= 0 && s_sel < NVIDEO ? VIDEO_HELP[s_sel] : "These are also in the game's F1 menu.";
+    else if (!s_tex_installed) u->help = "The game plays with its own textures until the pack is installed.";
+    else if (s_vsel[0] == 0) u->help = "Set Render scale to 2x or higher to use the pack.";
+    else u->help = "Changes apply the next time the game starts.";
 }
 
-static void status(const char *s) { SetWindowTextA(s_status, s); }
-
-static void begin_wait(int slot)
+/* Draws the screen at w x h, as large as fits without changing its shape, centred. */
+static void draw(NuiGdi *g, int w, int h)
 {
-    char m[160];
-    int row = ListView_GetNextItem(s_list, -1, LVNI_SELECTED);
-    if (row < 0) { status("Select an action in the list first."); return; }
-    s_wait_row = row; s_wait_slot = slot;
-    snprintf(m, sizeof m, "Press the new %s for \"%s\"  (Esc cancels).", slot ? "alternate key" : "key", LABELS[row]);
-    status(m);
-    SetFocus(s_main);                  /* the key goes to this window, not a button */
+    NuiSettings u;
+    float sx = (float)w / NUI_W, sy = (float)h / NUI_H;
+    g->c.s = sx < sy ? sx : sy;
+    g->c.ox = (w - NUI_W * g->c.s) / 2;
+    g->c.oy = (h - NUI_H * g->c.s) / 2;
+    build(&u);
+    nui_settings(&g->c, &u, &s_hits);
+}
+
+static void paint(HWND h)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(h, &ps);
+    RECT r;
+    NuiGdi g;
+    GetClientRect(h, &r);
+    if (r.right > 0 && r.bottom > 0 && nui_gdi_begin(&g, dc, r.right, r.bottom)) {
+        draw(&g, r.right, r.bottom);
+        BitBlt(dc, 0, 0, r.right, r.bottom, g.dc, 0, 0, SRCCOPY);
+        nui_gdi_end(&g);
+    }
+    EndPaint(h, &ps);
+}
+
+static void redraw(void) { InvalidateRect(s_main, NULL, FALSE); }
+
+/* ---- actions ----------------------------------------------------------------------------------- */
+static void set_page(int page)
+{
+    s_page = (page + 3) % 3;
+    if (s_sel >= 0) s_sel = 0;
+    s_col = 0;
+    s_listen = 0;
+    s_msg[0] = 0;
+}
+
+static void change(int row, int dir)
+{
+    if (s_page == PAGE_VIDEO && row >= 0 && row < NVIDEO) {
+        s_vsel[row] = (s_vsel[row] + dir + VIDEO[row].count) % VIDEO[row].count;
+    } else if (s_page == PAGE_TEXTURES && s_tex_installed && row >= 0 && row <= NTEXCAT) {
+        if (tex_row_disabled(row)) return;
+        if (row == 0) s_tex_on = !s_tex_on;
+        else s_tex_cat[row - 1] = !s_tex_cat[row - 1];
+    } else
+        return;
+    s_dirty = 1;
+    s_msg[0] = 0;
+}
+
+static void begin_listen(void)
+{
+    char what[32];
+    s_listen = 1;
+    snprintf(what, sizeof what, "%s", s_col ? "alternate key" : "key");
+    snprintf(s_msg, sizeof s_msg, "Press the new %s  (Esc cancels).", what);
 }
 
 static void assign(int vk)
 {
-    char m[200], n[64];
-    int i, s, moved = 0;
-    if (vk == VK_ESCAPE) { s_wait_row = -1; status("Cancelled."); return; }
-    if (vk == VK_F11 || vk == VK_F1 || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) {
-        key_name(vk, n, sizeof n);
-        snprintf(m, sizeof m, "%s is used by the game itself (menus, fullscreen, Alt+Enter, Esc) and can't be assigned. Press another key.",
-                 vk == VK_F11 ? "F11" : vk == VK_F1 ? "F1" : n);
-        status(m);
+    char n[32];
+    int from;
+    if (vk == VK_ESCAPE) { s_listen = 0; snprintf(s_msg, sizeof s_msg, "Cancelled."); return; }
+    nui_key_name(vk, n, sizeof n);
+    if (nui_key_reserved(vk) || vk > 255) {
+        snprintf(s_msg, sizeof s_msg, "%s is used by the game itself. Press another key.", n);
         return;
     }
-    for (i = 0; i < NHL_KEYMAP_COUNT; i++)           /* a key drives one action: take it from the old one */
-        for (s = 0; s < 2; s++)
-            if (s_key[i][s] == vk && !(i == s_wait_row && s == s_wait_slot)) {
-                s_key[i][s] = 0;
-                refresh_row(i);
-                key_name(vk, n, sizeof n);
-                snprintf(m, sizeof m, "%s was moved here from \"%s\".", n, LABELS[i]);
-                status(m);
-                moved = 1;
-            }
-    s_key[s_wait_row][s_wait_slot] = vk;
-    refresh_row(s_wait_row);
-    if (!moved) {
-        key_name(vk, n, sizeof n);
-        snprintf(m, sizeof m, "\"%s\" is now %s.", LABELS[s_wait_row], n);
-        status(m);
-    }
-    s_wait_row = -1;
+    from = nui_key_assign(s_key, nui_key_order[s_sel], s_col, vk);
+    if (from >= 0 && from != nui_key_order[s_sel])
+        snprintf(s_msg, sizeof s_msg, "%s was moved here from another action.", n);
+    else
+        s_msg[0] = 0;
+    s_listen = 0;
     s_dirty = 1;
 }
 
-/* ---- tabs, reset, save ------------------------------------------------------------------------- */
-static void tex_sync(void);
-
-static void show_page(int page)
+static void clear_slot(void)
 {
-    int i;
-    s_page = page;
-    s_wait_row = -1;
-    for (i = 0; i < s_nv; i++) ShowWindow(s_vpage[i], page == PAGE_VIDEO ? SW_SHOW : SW_HIDE);
-    for (i = 0; i < s_nc; i++) ShowWindow(s_cpage[i], page == PAGE_CONTROLS ? SW_SHOW : SW_HIDE);
-    for (i = 0; i < s_nt; i++) ShowWindow(s_tpage[i], page == PAGE_TEXTURES ? SW_SHOW : SW_HIDE);
-    if (page == PAGE_TEXTURES) {
-        status(s_tex_installed
-               ? "Textures: the hi-res pack is installed. Changes apply the next time the game starts."
-               : "Textures: the hi-res texture pack is not installed. Download it with the button, run its installer, then open this program again.");
-        tex_sync();
-        return;
-    }
-    status(page == PAGE_VIDEO
-           ? "Video: these are also in the game's F1 menu. Changes apply the next time the game starts."
-           : "Controls: select an action, click Change key (or double-click it), then press the key you want.");
-}
-
-/* The check boxes show the stored choices; they are greyed out when there is no pack, the kinds when the master is off */
-static void tex_sync(void)
-{
-    int i;
-    int usable = s_tex_installed && s_vsel[0] != 0;      /* the 4x pictures need Render Scale 2x or higher */
-    SendMessageA(s_tmaster, BM_SETCHECK, s_tex_on ? BST_CHECKED : BST_UNCHECKED, 0);
-    EnableWindow(s_tmaster, usable);
-    for (i = 0; i < NTEXCAT; i++) {
-        SendMessageA(s_tcat[i], BM_SETCHECK, s_tex_cat[i] ? BST_CHECKED : BST_UNCHECKED, 0);
-        EnableWindow(s_tcat[i], usable && s_tex_on);
-    }
-    ShowWindow(s_tnote, (s_page == PAGE_TEXTURES && s_tex_installed && s_vsel[0] == 0) ? SW_SHOW : SW_HIDE);
-    ShowWindow(s_tdl, SW_HIDE);
-    if (s_page == PAGE_TEXTURES && !s_tex_installed) ShowWindow(s_tdl, SW_SHOW);
+    if (s_page != PAGE_CONTROLS || s_sel < 0 || s_sel >= NUI_KEYS) return;
+    s_key[nui_key_order[s_sel]][s_col] = 0;
+    s_dirty = 1;
+    snprintf(s_msg, sizeof s_msg, "Cleared.");
 }
 
 static void do_reset(void)
 {
     int i;
     if (s_page == PAGE_VIDEO) {
-        for (i = 0; i < NVIDEO; i++) {
-            s_vsel[i] = VIDEO[i].def;
-            SendMessageA(s_vcombo[i], CB_SETCURSEL, (WPARAM)s_vsel[i], 0);
-        }
-        tex_sync();
-        status("Default video settings restored. Click Save to keep them.");
+        for (i = 0; i < NVIDEO; i++) s_vsel[i] = VIDEO[i].def;
+        snprintf(s_msg, sizeof s_msg, "Default video settings. Save to keep them.");
     } else if (s_page == PAGE_TEXTURES) {
         s_tex_on = 1;
         for (i = 0; i < NTEXCAT; i++) s_tex_cat[i] = 1;
-        tex_sync();
-        status("All textures switched on. Click Save to keep it.");
+        snprintf(s_msg, sizeof s_msg, "All textures on. Save to keep it.");
     } else {
-        for (i = 0; i < NHL_KEYMAP_COUNT; i++) { s_key[i][0] = DEFAULTS[i][0]; s_key[i][1] = DEFAULTS[i][1]; }
-        refresh_all();
-        s_wait_row = -1;
-        status("Default keys restored. Click Save to keep them.");
+        memcpy(s_key, NUI_KEY_DEFAULT, sizeof s_key);
+        s_listen = 0;
+        snprintf(s_msg, sizeof s_msg, "Default keys. Save to keep them.");
     }
     s_dirty = 1;
 }
 
 static int do_save(void)
 {
-    if (!save_video() || !save_keys() || !save_textures()) {
+    if (!save_video() || !nui_keys_save(s_key) || !save_textures()) {
         MessageBoxA(s_main, "The settings could not be saved.", "NHL Hitz Pro", MB_ICONERROR);
         return 0;
     }
     s_dirty = 0;
-    status("Saved. The new settings apply the next time the game starts.");
+    snprintf(s_msg, sizeof s_msg, "Saved. The game uses this the next time it starts.");
     return 1;
 }
 
-/* ---- window ----------------------------------------------------------------------------------- */
-static HWND mk(const char *cls, const char *text, DWORD style, int x, int y, int w, int h, int id, HFONT f)
+static void press_button(int id)
 {
-    HWND c = CreateWindowExA(0, cls, text, WS_CHILD | style, x, y, w, h, s_main, (HMENU)(INT_PTR)id, NULL, NULL);
-    if (f) SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    return c;
+    if (id == NUI_BUTTON_DOWNLOAD) {
+        ShellExecuteA(s_main, "open", TEX_URL, NULL, NULL, SW_SHOWNORMAL);
+        snprintf(s_msg, sizeof s_msg, "The download page opened in your browser.");
+    } else if (id == 0) do_reset();
+    else if (id == 1) do_save();
+    else if (id == 2) PostMessageA(s_main, WM_CLOSE, 0, 0);
 }
 
-static void make_ui(HWND h)
+static void on_key(int vk)
 {
-    LVCOLUMNA c;
-    LVITEMA it;
-    TCITEMA ti;
-    int i;
-    HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    struct { int id; const char *t; int x; int w; } cb[] = {
-        { ID_CHANGE, "Change key", 20, 100 }, { ID_ALT, "Change alternate", 126, 120 }, { ID_CLEAR, "Clear", 252, 70 } };
-    struct { int id; const char *t; int x; int w; } bb[] = {
-        { ID_RESET, "Reset to defaults", 10, 130 }, { ID_SAVE, "Save", 444, 70 }, { ID_CLOSE, "Close", 520, 70 } };
-
-    s_tab = CreateWindowExA(0, WC_TABCONTROLA, "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
-                            10, 10, 580, 500, h, (HMENU)(INT_PTR)ID_TAB, NULL, NULL);
-    SendMessageA(s_tab, WM_SETFONT, (WPARAM)f, TRUE);
-    memset(&ti, 0, sizeof ti);
-    ti.mask = TCIF_TEXT;
-    ti.pszText = "Video";    SendMessageA(s_tab, TCM_INSERTITEMA, 0, (LPARAM)&ti);
-    ti.pszText = "Controls"; SendMessageA(s_tab, TCM_INSERTITEMA, 1, (LPARAM)&ti);
-    ti.pszText = "Textures"; SendMessageA(s_tab, TCM_INSERTITEMA, 2, (LPARAM)&ti);
-
-    /* Video tab: a name and a drop-down for each option */
-    s_vpage[s_nv++] = mk("STATIC", "Video options. These are the same as the game's F1 menu; set them here before you start the game.",
-                         SS_LEFT, 30, 52, 540, 36, 0, f);
-    for (i = 0; i < NVIDEO; i++) {
-        int y = 96 + i * 40, j;
-        s_vpage[s_nv++] = mk("STATIC", VIDEO[i].label, SS_LEFT, 40, y + 4, 180, 22, 0, f);
-        s_vcombo[i] = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 230, y, 320, 200, ID_VIDEO0 + i, f);
-        for (j = 0; j < VIDEO[i].count; j++)
-            SendMessageA(s_vcombo[i], CB_ADDSTRING, 0, (LPARAM)VIDEO[i].text[j]);
-        SendMessageA(s_vcombo[i], CB_SETCURSEL, (WPARAM)s_vsel[i], 0);
-        s_vpage[s_nv++] = s_vcombo[i];
+    int rows = row_count();
+    if (s_listen) { assign(vk); return; }
+    if (vk == VK_ESCAPE) { PostMessageA(s_main, WM_CLOSE, 0, 0); return; }
+    if (vk == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { do_save(); return; }
+    if (vk == VK_TAB) {
+        set_page(s_page + ((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1));
+        return;
     }
-    s_vpage[s_nv++] = mk("STATIC", "Fullscreen starts the game in a borderless full-screen window. Stretch image fills the window "
-                                   "instead of keeping the picture shape. Render Scale multiplies the size the game is drawn at: 1x is the Xbox's native 640x480. "
-                                   "Frame Rate raises the game above its original 60 frames a second (game speed stays the same; Uncapped is limited only by your PC).",
-                         SS_LEFT, 30, 428, 540, 56, 0, f);
-
-    /* Controls tab: the key list and its buttons */
-    s_list = CreateWindowExA(WS_EX_CLIENTEDGE, WC_LISTVIEWA, "", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                             20, 48, 560, 400, h, (HMENU)(INT_PTR)ID_LIST, NULL, NULL);
-    SendMessageA(s_list, WM_SETFONT, (WPARAM)f, TRUE);
-    ListView_SetExtendedListViewStyle(s_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
-    memset(&c, 0, sizeof c);
-    c.mask = LVCF_TEXT | LVCF_WIDTH;
-    c.pszText = "Action"; c.cx = 210; SendMessageA(s_list, LVM_INSERTCOLUMNA, 0, (LPARAM)&c);
-    c.pszText = "Key"; c.cx = 165; SendMessageA(s_list, LVM_INSERTCOLUMNA, 1, (LPARAM)&c);
-    c.pszText = "Alternate key"; c.cx = 165; SendMessageA(s_list, LVM_INSERTCOLUMNA, 2, (LPARAM)&c);
-    for (i = 0; i < NHL_KEYMAP_COUNT; i++) {
-        memset(&it, 0, sizeof it);
-        it.mask = LVIF_TEXT; it.iItem = i; it.pszText = (char *)LABELS[i];
-        SendMessageA(s_list, LVM_INSERTITEMA, 0, (LPARAM)&it);
+    if (vk == VK_DELETE) { clear_slot(); return; }
+    if (s_sel < 0) {
+        if (vk == VK_LEFT) set_page(s_page - 1);
+        else if (vk == VK_RIGHT) set_page(s_page + 1);
+        else if (vk == VK_DOWN || vk == VK_RETURN) s_sel = 0;
+        return;
     }
-    refresh_all();
-    ListView_SetItemState(s_list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    s_cpage[s_nc++] = s_list;
-    for (i = 0; i < 3; i++)
-        s_cpage[s_nc++] = mk("BUTTON", cb[i].t, WS_TABSTOP | BS_PUSHBUTTON, cb[i].x, 458, cb[i].w, 28, cb[i].id, f);
-
-    /* Textures tab: the master switch, one box per kind of texture, and the download button when there is no pack */
-    s_tinfo = mk("STATIC", s_tex_installed
-                 ? "The hi-res texture pack is installed. Switch it on or off here, and choose which kinds of texture use it."
-                 : "The hi-res texture pack is not installed. It replaces the ice, boards, logos, jerseys and more with 4x sharper pictures (about 1.3 GB). "
-                   "Click the button to open its download page; after installing it, open this program again.",
-                 SS_LEFT, 30, 52, 540, 52, 0, f);
-    s_tpage[s_nt++] = s_tinfo;
-    s_tmaster = mk("BUTTON", "Use the hi-res textures", WS_TABSTOP | BS_AUTOCHECKBOX, 40, 116, 400, 24, ID_TEX_MASTER, f);
-    s_tpage[s_nt++] = s_tmaster;
-    for (i = 0; i < NTEXCAT; i++) {
-        s_tcat[i] = mk("BUTTON", TEX_LABEL[i], WS_TABSTOP | BS_AUTOCHECKBOX, 70, 160 + i * 34, 480, 24, ID_TEX_CAT0 + i, f);
-        s_tpage[s_nt++] = s_tcat[i];
+    if (s_page == PAGE_CONTROLS && (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT)) {
+        nui_key_move(&s_sel, &s_col, vk == VK_LEFT ? -1 : vk == VK_RIGHT ? 1 : 0,
+                     vk == VK_UP ? -1 : vk == VK_DOWN ? 1 : 0, 3);
+        s_msg[0] = 0;
+        return;
     }
-    s_tnote = mk("STATIC", "Hi-res textures are switched off while Render Scale is 1x (native). Set Render Scale to 2x or higher on the Video tab to use them.",
-                 SS_LEFT, 40, 340, 520, 36, 0, f);
-    s_tpage[s_nt++] = s_tnote;
-    s_tdl = mk("BUTTON", "Download the texture pack...", WS_TABSTOP | BS_PUSHBUTTON, 40, 360, 220, 32, ID_TEX_DL, f);
-    s_tpage[s_nt++] = s_tdl;
-    s_tpage[s_nt++] = mk("STATIC", "The F1 menu in the game has one switch, Hi-res textures, that turns the whole pack on or off while you play. "
-                                    "The kinds above are chosen here and apply the next time the game starts.",
-                         SS_LEFT, 30, 428, 540, 56, 0, f);
-    tex_sync();
-
-    /* below the tabs: status line and the buttons for both pages */
-    s_status = mk("STATIC", "", SS_LEFT | WS_VISIBLE, 10, 520, 580, 20, ID_STATUS, f);
-    for (i = 0; i < 3; i++)
-        mk("BUTTON", bb[i].t, WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, bb[i].x, 548, bb[i].w, 28, bb[i].id, f);
-    show_page(PAGE_VIDEO);
+    switch (vk) {
+    case VK_UP:
+        s_sel = s_sel >= rows ? rows - 1 : s_sel - 1;
+        break;
+    case VK_DOWN:
+        if (s_sel < rows) s_sel++;
+        break;
+    case VK_LEFT:
+        if (s_sel >= rows) { if (s_sel > rows) s_sel--; }
+        else change(s_sel, -1);
+        break;
+    case VK_RIGHT:
+        if (s_sel >= rows) { if (s_sel < rows + 2) s_sel++; }
+        else change(s_sel, 1);
+        break;
+    case VK_RETURN: case VK_SPACE:
+        if (s_sel >= rows) press_button(s_sel - rows);
+        else if (s_page == PAGE_CONTROLS) begin_listen();
+        else if (s_page == PAGE_TEXTURES && !s_tex_installed) press_button(NUI_BUTTON_DOWNLOAD);
+        else change(s_sel, 1);
+        return;
+    default:
+        return;
+    }
+    s_msg[0] = 0;
 }
 
+static void on_click(int x, int y, int right)
+{
+    const NuiHit *h = nui_hit(&s_hits, x, y);
+    if (s_listen) { s_listen = 0; s_msg[0] = 0; }
+    if (!h) return;
+    switch (h->kind) {
+    case NUI_HIT_TAB: set_page(h->id); break;
+    case NUI_HIT_ROW: s_sel = h->id; s_msg[0] = 0; break;
+    case NUI_HIT_PREV: case NUI_HIT_NEXT:
+        s_sel = h->id;
+        change(h->id, h->kind == NUI_HIT_PREV || right ? -1 : 1);
+        break;
+    case NUI_HIT_KEY:
+        s_sel = h->id;
+        s_col = h->sub;
+        if (right) clear_slot(); else begin_listen();
+        break;
+    case NUI_HIT_BUTTON:
+        if (!right) press_button(h->id);
+        break;
+    }
+}
+
+/* ---- window ------------------------------------------------------------------------------------ */
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
-    case WM_CREATE:
-        s_main = h;
-        make_ui(h);
-        return 0;
-    case WM_COMMAND:
-        if (LOWORD(w) >= ID_VIDEO0 && LOWORD(w) < ID_VIDEO0 + NVIDEO) {
-            if (HIWORD(w) == CBN_SELCHANGE) {
-                int i = LOWORD(w) - ID_VIDEO0;
-                s_vsel[i] = (int)SendMessageA(s_vcombo[i], CB_GETCURSEL, 0, 0);
-                if (i == 0) tex_sync();
-                s_dirty = 1;
-                status("Changed. Click Save to keep it.");
-            }
-            return 0;
-        }
-        if (LOWORD(w) == ID_TEX_MASTER || (LOWORD(w) >= ID_TEX_CAT0 && LOWORD(w) < ID_TEX_CAT0 + NTEXCAT)) {
-            if (HIWORD(w) == BN_CLICKED) {
-                int c = LOWORD(w) - ID_TEX_CAT0;
-                if (LOWORD(w) == ID_TEX_MASTER) s_tex_on = SendMessageA(s_tmaster, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                else s_tex_cat[c] = SendMessageA(s_tcat[c], BM_GETCHECK, 0, 0) == BST_CHECKED;
-                tex_sync();
-                s_dirty = 1;
-                status("Changed. Click Save to keep it.");
-            }
-            return 0;
-        }
-        switch (LOWORD(w)) {
-        case ID_TEX_DL:
-            ShellExecuteA(h, "open", TEX_URL, NULL, NULL, SW_SHOWNORMAL);
-            status("The download page opened in your browser.");
-            return 0;
-        case ID_CHANGE: begin_wait(0); return 0;
-        case ID_ALT:    begin_wait(1); return 0;
-        case ID_CLEAR: {
-            int row = ListView_GetNextItem(s_list, -1, LVNI_SELECTED);
-            if (row < 0) { status("Select an action in the list first."); return 0; }
-            s_key[row][0] = s_key[row][1] = 0;
-            refresh_row(row);
-            s_dirty = 1;
-            status("Cleared. That action has no key until you assign one.");
-            return 0;
-        }
-        case ID_RESET: do_reset(); return 0;
-        case ID_SAVE:  do_save(); return 0;
-        case ID_CLOSE: PostMessageA(h, WM_CLOSE, 0, 0); return 0;
-        }
-        break;
-    case WM_NOTIFY:
-        if (((NMHDR *)l)->idFrom == ID_TAB && ((NMHDR *)l)->code == TCN_SELCHANGE) {
-            show_page((int)SendMessageA(s_tab, TCM_GETCURSEL, 0, 0));
-        } else if (((NMHDR *)l)->idFrom == ID_LIST && ((NMHDR *)l)->code == NM_DBLCLK) {
-            NMITEMACTIVATE *a = (NMITEMACTIVATE *)l;
-            LVHITTESTINFO ht;
-            memset(&ht, 0, sizeof ht);
-            ht.pt = a->ptAction;
-            if (ListView_SubItemHitTest(s_list, &ht) >= 0 && ht.iItem >= 0) {
-                ListView_SetItemState(s_list, ht.iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                begin_wait(ht.iSubItem == 2 ? 1 : 0);
-            }
-        }
-        break;
+    case WM_PAINT: paint(h); return 0;
+    case WM_ERASEBKGND: return 1;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
-        if (s_wait_row >= 0) {
-            if (!(l & (1L << 30)))
-                assign((int)w);
+        if (s_listen) {
+            if (!(l & (1L << 30))) assign((int)w);
+            redraw();
             return 0;                       /* no beeps, no menu keys, nothing leaks through */
         }
-        break;
+        if (m == WM_SYSKEYDOWN) break;      /* Alt+F4 */
+        on_key((int)w);
+        redraw();
+        return 0;
     case WM_KEYUP: case WM_SYSKEYUP:
-        if (s_wait_row >= 0) return 0;
+        if (s_listen) return 0;
+        break;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN:
+        on_click((short)LOWORD(l), (short)HIWORD(l), m == WM_RBUTTONDOWN);
+        redraw();
+        return 0;
+    case WM_MOUSEMOVE: {
+        const NuiHit *t = nui_hit(&s_hits, (short)LOWORD(l), (short)HIWORD(l));
+        SetCursor(LoadCursorA(NULL, t && t->kind != NUI_HIT_ROW ? IDC_HAND : IDC_ARROW));
+        return 0;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(l) == HTCLIENT) return TRUE;
         break;
     case WM_CLOSE:
         if (s_dirty) {
@@ -572,33 +500,81 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcA(h, m, w, l);
 }
 
+/* /shot: one page as a .bmp, without a window */
+static int shot(const char *path, int page, int w, int h)
+{
+    BITMAPFILEHEADER fh;
+    BITMAPINFOHEADER ih;
+    HDC screen = GetDC(NULL);
+    NuiGdi g;
+    FILE *f;
+    if (!nui_gdi_begin(&g, screen, w, h)) return 1;
+    set_page(page);
+    draw(&g, w, h);
+    GdiFlush();
+    memset(&fh, 0, sizeof fh);
+    memset(&ih, 0, sizeof ih);
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + (DWORD)w * h * 4;
+    ih.biSize = sizeof ih; ih.biWidth = w; ih.biHeight = -h; ih.biPlanes = 1; ih.biBitCount = 32;
+    f = fopen(path, "wb");
+    if (f) {
+        fwrite(&fh, sizeof fh, 1, f);
+        fwrite(&ih, sizeof ih, 1, f);
+        fwrite(g.c.px, 4, (size_t)w * h, f);
+        fclose(f);
+    }
+    nui_gdi_end(&g);
+    ReleaseDC(NULL, screen);
+    return f ? 0 : 1;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     WNDCLASSA wc;
     MSG msg;
-    INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES };
-    RECT r = { 0, 0, 600, 590 };
+    RECT r, work;
+    float scale = 1;
+    HDC dc;
+    int w, h;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     (void)prev; (void)cmd;
 
-    InitCommonControlsEx(&ic);
-    load_keys();
+    {   /* sharp on scaled screens: the window is sized for the screen's DPI */
+        FARPROC aware = GetProcAddress(GetModuleHandleA("user32.dll"), "SetProcessDPIAware");
+        if (aware) aware();
+    }
+    nui_keys_load(s_key);
     load_video();
     load_textures();
+    if (__argc >= 4 && !strcmp(__argv[1], "/shot"))
+        return shot(__argv[2], atoi(__argv[3]), __argc > 5 ? atoi(__argv[4]) : NUI_W,
+                    __argc > 5 ? atoi(__argv[5]) : NUI_H);
+
     memset(&wc, 0, sizeof wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = wndproc;
     wc.hInstance = inst;
-    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
     wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1));
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "NhlHitzConfig";
     RegisterClassA(&wc);
-    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    CreateWindowExA(0, wc.lpszClassName, "NHL Hitz Pro - Settings",
-                    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-                    CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
+    dc = GetDC(NULL);
+    scale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f;
+    ReleaseDC(NULL, dc);
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
+    /* never larger than the screen has room for */
+    if (NUI_W * scale > (work.right - work.left) * 0.95f) scale = (work.right - work.left) * 0.95f / NUI_W;
+    if (NUI_H * scale > (work.bottom - work.top) * 0.90f) scale = (work.bottom - work.top) * 0.90f / NUI_H;
+    SetRect(&r, 0, 0, (int)(NUI_W * scale + 0.5f), (int)(NUI_H * scale + 0.5f));
+    AdjustWindowRect(&r, style, FALSE);
+    w = r.right - r.left;
+    h = r.bottom - r.top;
+    s_main = CreateWindowExA(0, wc.lpszClassName, "NHL Hitz Pro - Settings", style,
+                             work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2,
+                             w, h, NULL, NULL, inst, NULL);
     ShowWindow(s_main, show);
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
-        if (s_wait_row < 0 && IsDialogMessageA(s_main, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }

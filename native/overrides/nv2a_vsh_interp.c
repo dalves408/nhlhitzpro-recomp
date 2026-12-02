@@ -133,6 +133,24 @@ void nv2a_vsh_constant_word(uint32_t word)
     }
 }
 
+/* A run of TRANSFORM_CONSTANT words at once (nv2a_pb_exec_constants): the same writes as
+ * nv2a_vsh_constant_word for each word, without the dispatch per word. Falls back to the
+ * word path while the constant dump is on. */
+void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n)
+{
+    uint32_t at, room, k;
+    if (vsh_dump_enabled()) {
+        for (k = 0; k < n; k++) nv2a_vsh_constant_word(words[k]);
+        return;
+    }
+    at = s_const_load * 4u + s_const_word;
+    room = s_const_load < NV2A_VSH_CONSTANTS ? NV2A_VSH_CONSTANTS * 4u - at : 0;
+    if (room) memcpy(&s_const[0][0] + at, words, (room < n ? room : n) * 4u);
+    at += n;                                  /* words past the file are dropped, as one by one */
+    s_const_load = at / 4u;
+    s_const_word = at % 4u;
+}
+
 void nv2a_vsh_set_constant(uint32_t index, const float v[4])
 {
     if (index < NV2A_VSH_CONSTANTS)

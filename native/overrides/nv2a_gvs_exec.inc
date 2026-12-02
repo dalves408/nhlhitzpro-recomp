@@ -12,7 +12,15 @@ enum { GF_PRIM, GF_PROG, GF_ATTR, GF_BIG, GF_SPARSE, GF_BACKEND, GF_ZOFF, GF_STA
 static const char *const s_gf_name[GF_N] = { "prim", "prog", "attr", "big", "sparse", "backend", "zoff", "state" };
 
 static Nv2aGpuVs s_gvs;
-static uint8_t *s_gvs_blk;
+static uint8_t *s_gvs_blk;     /* this draw's block: in the D3D11 back end's record queue, or s_gvs_heap */
+static uint8_t *s_gvs_heap;
+static float s_gvs_imm[NV2A_VSH_INPUTS * 4];
+static uint32_t s_gvs_desc[16 * 4];
+/* Optional back-end hook (backend_d3d11.c): room for a block of up to `bytes` directly in the
+ * record that will carry the draw to the D3D11 thread, so the block is packed in place instead
+ * of packed here and copied into the record (that copy was ~10% of the executor). NULL when
+ * unavailable; the heap buffer is used then. Set by the back end (nv2a_gpuvs_ring_reserve_hook). */
+void *(*nv2a_gpuvs_ring_reserve_hook)(size_t bytes);
 static float *s_gvs_vout;
 static unsigned long s_gvs_draws, s_gvs_verts, s_gvs_fb[GF_N], s_gvs_fb_verts;
 static unsigned long s_gvs_vdraws, s_gvs_vverts, s_gvs_vbad_draws, s_gvs_vbad_comp;
@@ -24,8 +32,12 @@ static void gvs_stats(void)
     char fb[160];
     int i, o = 0;
 
+    static ULONGLONG last_ms;   /* at most one line per 30 s: every 3000 draws was ~60 log lines a second in a match */
     if ((calls++ % 3000) != 1)
         return;
+    if (last_ms && GetTickCount64() - last_ms < 30000)
+        return;
+    last_ms = GetTickCount64();
     for (i = 0; i < GF_N; i++)
         o += snprintf(fb + o, sizeof fb - (size_t)o, "%s=%lu ", s_gf_name[i], s_gvs_fb[i]);
     fprintf(stderr, "[GPUVS] draws=%lu verts=%lu | cpu-fallback verts=%lu | fallback reasons: %s\n",
@@ -145,8 +157,9 @@ static int gvs_try(void)
     if (c59[2] != 0.0f)
         return gvs_fail(GF_ZOFF, n);
 
-    if (!s_gvs_blk && !(s_gvs_blk = (uint8_t *)malloc(GVS_BLOCK_MAX)))
+    if (!s_gvs_heap && !(s_gvs_heap = (uint8_t *)malloc(GVS_BLOCK_MAX)))
         return gvs_fail(GF_BIG, n);
+    s_gvs_blk = s_gvs_heap;
     if (verify && !s_gvs_vout)
         s_gvs_vout = (float *)malloc(4096 * 29 * sizeof(float));
     {
@@ -163,8 +176,8 @@ static int gvs_try(void)
         if (s_gpu.idx[i] > maxidx) maxidx = s_gpu.idx[i];
     }
     mem = (const uint8_t *)xbox_GetMemoryOffset();
-    imm = (float *)(s_gvs_blk + GVS_OFF_IMM);
-    desc = (uint32_t *)(s_gvs_blk + GVS_OFF_ATTR);
+    imm = s_gvs_imm;       /* copied into the block once it has a place (below) */
+    desc = s_gvs_desc;
     memset(desc, 0, 16 * 16);
     for (a = 0; a < NV2A_VSH_INPUTS; a++) {
         imm[a * 4 + 0] = imm[a * 4 + 1] = imm[a * 4 + 2] = 0.0f;
@@ -221,6 +234,14 @@ static int gvs_try(void)
 
     ni = (nidx * 4u + 15u) & ~15u;
     pos = GVS_OFF_IDX + ni;
+    {
+        uint64_t bound = (uint64_t)pos;
+        uint8_t *ring;
+        for (i = 0; i < nm; i++)
+            bound += mseg[i].hi - mseg[i].lo + 31u;
+        if (bound <= GVS_BLOCK_MAX && nv2a_gpuvs_ring_reserve_hook && (ring = (uint8_t *)nv2a_gpuvs_ring_reserve_hook((size_t)bound)) != NULL)
+            s_gvs_blk = ring;
+    }
     for (i = 0; i < nm; i++) {
         uint64_t len = mseg[i].hi - mseg[i].lo;
         uint32_t p = (pos + 15u) & ~15u;
@@ -241,6 +262,8 @@ static int gvs_try(void)
         desc[a * 4 + 2] = at->type | (at->size < 4 ? at->size : 4u) << 8;
         desc[a * 4 + 3] = 0;
     }
+    memcpy(s_gvs_blk + GVS_OFF_ATTR, s_gvs_desc, sizeof s_gvs_desc);
+    memcpy(s_gvs_blk + GVS_OFF_IMM, s_gvs_imm, sizeof s_gvs_imm);
     memcpy(s_gvs_blk + GVS_OFF_CONST, nv2a_vsh_constant(0), NV2A_VSH_CONSTANTS * 16u);   /* one contiguous table */
 
     /* triangle-list index array, in the CPU path's assembly order */

@@ -58,6 +58,15 @@ static uint64_t s_export_hits, s_export_misses;
 void nv2a_vsh_export_stats(uint64_t *hits,uint64_t *misses)
 { *hits=s_export_hits;*misses=s_export_misses; }
 
+/* Changes whenever nv2a_vsh_export could return a different program: a program
+ * write (s_prog_version), a new start slot, or constant-write mode. Lets the GL
+ * back end reuse its last program lookup instead of comparing up to 136 slots
+ * per draw. */
+uint64_t nv2a_vsh_program_stamp(void)
+{
+    return ((uint64_t)s_prog_version << 32) | ((uint64_t)(s_start_slot & 0xFFFFu) << 16) | (s_cxt_write & 0xFFFFu);
+}
+
 int nv2a_vsh_export(Nv2aGpuVs *e)
 {
     static int diag = -1;

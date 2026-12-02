@@ -7,7 +7,7 @@
 ; it does not ask for the disc and does not copy the 1.5 GB of game files again.
 ; ISCC /DAppVersion=... /DBuildDir=... /DOutSuffix=-debug /DDebugBuild=1 build a local debug installer (see collect_debug.ps1)
 #ifndef AppVersion
-#define AppVersion "1.1.1"
+#define AppVersion "1.1.2"
 #endif
 #ifndef OutSuffix
 #define OutSuffix ""
@@ -46,15 +46,21 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 SetupIconFile=..\resources\nhl_hitz_pro.ico
-; the picture at the top right of every wizard page is the same icon (the sizes are for different screen scalings)
-WizardSmallImageFile=wizard_small_55.bmp,wizard_small_64.bmp,wizard_small_80.bmp,wizard_small_96.bmp,wizard_small_128.bmp
 OutputBaseFilename=NHLHitzPro-Setup-{#AppVersion}{#OutSuffix}
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+; The game's menus' look: dark pages over the navy and chrome backdrop, the side picture on the first and last
+; pages, the icon at the top right, and the menus' font. The pictures: scripts/make_wizard_art.py.
+WizardStyle=modern dark polar hidebevels
+WizardBackImageFile=wizard_back.png
+WizardImageFile=wizard_image.png
+WizardSmallImageFile=wizard_small_55.png,wizard_small_64.png,wizard_small_80.png,wizard_small_96.png,wizard_small_128.png
+DefaultDialogFontName=Bahnschrift
 ArchiveExtraction=enhanced/nopassword
 
 [Messages]
+WelcomeLabel1=NHL Hitz Pro
+FinishedHeadingLabel=NHL Hitz Pro is ready
 WelcomeLabel2=This installs the NHL Hitz Pro PC recompilation.%n%nThe game's own files are not included. You need your own copy of the Xbox disc: a disc image (.iso or .xiso) or a folder with the game's files. Setup will ask for it and copy the files it needs.
 
 [Files]
@@ -64,6 +70,8 @@ Source: "{#BuildDir}\config.exe"; DestDir: "{app}"; Flags: ignoreversion
 #if FileExists(BuildDir + "\SDL3.dll")
 Source: "{#BuildDir}\SDL3.dll"; DestDir: "{app}"; Flags: ignoreversion
 #endif
+; shader starter list (scripts/merge_shader_keys.py; not committed): built in the background at start-up
+Source: "shader_keys.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; the import tool only runs during setup; it is not installed
 Source: "{#BuildDir}\nhl_import.exe"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 Source: "{#BuildDir}\nhl_texture_download.exe"; Flags: dontcopy

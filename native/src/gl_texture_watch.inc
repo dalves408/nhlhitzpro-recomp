@@ -78,7 +78,10 @@ static int watch_clean(const void *ptr,size_t len)
     if(!watch_on||!watch_epoch||!len)return 0;
     uintptr_t va=(uintptr_t)ptr;const WatchMap *home=NULL;
     for(unsigned i=0;i<watch_nmaps;i++)if(va>=watch_maps[i].start&&va<watch_maps[i].end){home=&watch_maps[i];break;}
-    if(!home&&watch_fast>0&&watch_miss_flip==watch_flip_no)return 0;   /* item 10: at most one miss reload per flip */
+    /* item 10: at most one miss reload per 120 flips. A miss falls back to the full
+     * byte check, so this only bounds cost: parsing /proc/self/maps once per flip was
+     * ~1.5% of the render thread at uncapped frame rates. */
+    if(!home&&watch_fast>0&&watch_miss_flip!=~0ull&&watch_flip_no-watch_miss_flip<120)return 0;
     if(!home){watch_miss_flip=watch_flip_no;watch_load_maps();for(unsigned i=0;i<watch_nmaps;i++)if(va>=watch_maps[i].start&&va<watch_maps[i].end){home=&watch_maps[i];break;}}
     if(!home||va+len>home->end)return 0;
     if(!home->shared||!home->ino)return watch_range_clean(va,len);   /* private memory has no aliases */

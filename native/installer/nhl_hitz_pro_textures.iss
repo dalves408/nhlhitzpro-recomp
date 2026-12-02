@@ -30,16 +30,22 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=no
 SetupIconFile=..\resources\nhl_hitz_pro.ico
-WizardSmallImageFile=wizard_small_55.bmp,wizard_small_64.bmp,wizard_small_80.bmp,wizard_small_96.bmp,wizard_small_128.bmp
 OutputBaseFilename=NHLHitzPro-HiRes-Textures-{#PackVersion}-Setup
 ArchiveExtraction=enhanced/nopassword
 Compression=lzma2/max
 SolidCompression=yes
 ; Keep compression resource use bounded while other work runs on the host.
 LZMANumBlockThreads=1
-WizardStyle=modern
+; The game's menus' look: dark pages over the navy and chrome backdrop, the side picture on the first and last
+; pages, the icon at the top right, and the menus' font. The pictures: scripts/make_wizard_art.py.
+WizardStyle=modern dark polar hidebevels
+WizardBackImageFile=wizard_back.png
+WizardImageFile=wizard_image.png
+WizardSmallImageFile=wizard_small_55.png,wizard_small_64.png,wizard_small_80.png,wizard_small_96.png,wizard_small_128.png
+DefaultDialogFontName=Bahnschrift
 
 [Messages]
+WelcomeLabel1=NHL Hitz Pro hi-res textures
 WelcomeLabel2=Add the 4x hi-res textures to NHL Hitz Pro.%n%nSetup uses texture-01.bin and texture-02.bin beside this EXE if available. Missing parts will be downloaded. Interrupted downloads can be resumed by running Setup again.%n%nRequires game version 1.0.9 or newer.
 SelectDirLabel3=Choose your installed NHL Hitz Pro game folder.
 ButtonInstall=&Extract

@@ -161,6 +161,7 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/widescreen.c
     src/backend_d3d11.c
+    ui/nhl_ui.c                    # config.exe's and the F1 / Esc menus' drawing
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
     # src/custom_renderer.c
@@ -194,7 +195,7 @@ target_link_libraries(nhl_import PRIVATE bcrypt shell32)
 set_property(TARGET nhl_import PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
 # config.exe: the player's settings program, installed next to the game (keyboard remapper for now).
-add_executable(nhl_config WIN32 config/config.c resources/config.rc)
+add_executable(nhl_config WIN32 config/config.c ui/nhl_ui.c resources/config.rc)
 target_link_libraries(nhl_config PRIVATE comctl32 user32 gdi32 shell32)
 set_target_properties(nhl_config PROPERTIES OUTPUT_NAME config)
 set_property(TARGET nhl_config PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
@@ -243,6 +244,9 @@ if(NHL_RELEASE)
     if(MSVC)
         if(NHL_DEBUGLOG)
             target_link_options(${PROJECT_NAME} PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+        elseif(NHL_PERF_SYMBOLS)
+            # profiling builds only (-DNHL_PERF_SYMBOLS=ON): a .pdb for the sampling profiler, never shipped
+            target_link_options(${PROJECT_NAME} PRIVATE /DEBUG /OPT:REF /OPT:NOICF)
         else()
             target_link_options(${PROJECT_NAME} PRIVATE /DEBUG:NONE)
         endif()

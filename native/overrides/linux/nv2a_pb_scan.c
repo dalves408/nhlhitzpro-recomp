@@ -291,6 +291,7 @@ void nv2a_pb_resync(uint32_t get_phys)
 
 /* Feed the parameters of the method in progress to the survey and the
  * executor, up to PUT. */
+extern uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t n, int noninc);
 static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
 {
     int tried_bulk = 0;
@@ -298,6 +299,20 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
         uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
 
+        /* Transform constants: the contiguous run in one call (nv2a_pb_exec_constants). */
+        if (s_exec_enabled && !s_scan_enabled && s_pend_subch == 0 && m >= 0x0B80 && m < 0x0C00) {
+            uint32_t n = s_pend_left, avail = (PB_RAM_BYTES - s_get) / 4, took;
+            if (put > s_get && avail > (put - s_get) / 4) avail = (put - s_get) / 4;
+            if (n > avail) n = avail;
+            took = n > 1 ? nv2a_pb_exec_constants(m, (const uint32_t *)(mem + (0x80000000u | s_get)), n, s_pend_noninc) : 0;
+            if (took) {
+                s_get = (s_get + took * 4) & PB_PHYS_MASK;
+                s_pend_i += took;
+                s_pend_left -= took;
+                *words += took;
+                continue;
+            }
+        }
         if(!tried_bulk && s_exec_enabled && !s_scan_enabled && s_pend_noninc){
             uint32_t n=s_pend_left, available=(PB_RAM_BYTES-s_get)/4;
             tried_bulk=1;
@@ -321,15 +336,24 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
     }
 }
 
+/* Bumped whenever the title can have queued new commands since the last walk
+ * (a new PUT, or GET moved by the title). Commands that were already queued
+ * when a texture was verified were written before any legal CPU update of that
+ * texture, so the GL back end may reuse the verification until this changes
+ * (backend_gl.c texture memo). */
+volatile uint32_t g_nv2a_walk_gen;
+
 void nv2a_pb_scan(uint32_t put_phys)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     uint32_t put = put_phys & PB_PHYS_MASK;
     volatile uint32_t *get_reg = NULL;
     uint32_t words = 0, jumps = 0, unknown = 0;
+    static uint32_t last_put = 0xFFFFFFFFu;
 
     if (!pb_walk_enabled())
         return;
+    if (put != last_put) { last_put = put; g_nv2a_walk_gen++; }
     if (s_get == 0xFFFFFFFFu) {               /* never resynced: start at PUT */
         s_get = put, s_pend_left = 0;
         return;
@@ -347,6 +371,7 @@ void nv2a_pb_scan(uint32_t put_phys)
             uint32_t g = *get_reg;
 
             if (g != s_pub) {                 /* the title moved GET mid-walk */
+                g_nv2a_walk_gen++;
                 pb_flow(s_get, 0xFFFFFFFFu, g & PB_PHYS_MASK);
                 s_get = g & PB_PHYS_MASK;
                 s_in_call = 0;
@@ -360,7 +385,7 @@ void nv2a_pb_scan(uint32_t put_phys)
         at = s_get;
 
         /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
-        if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
+        if (s_exec_enabled && (++s_ack_tick & 0x0Fu) == 0)   /* every 16: at 256 the title spun in KickOff waiting for the ack */
             xbox_Nv2aAckBusyBits();
 
         if (s_get >= PB_RAM_BYTES) {

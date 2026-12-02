@@ -23,6 +23,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "../ui/nhl_ui_gdi.h"
 #include "nhl_data_dir.h"   /* overrides/: the portable data folder */
 #include <tlhelp32.h>
 #include <dbghelp.h>      /* types only (RECOMP_FLIPTIME_PROF); dbghelp.dll is loaded at run time */
@@ -188,19 +189,21 @@ static void aspect_poschanging(HWND h, WINDOWPOS *p);
 /* ---- ESC: "Do you want to quit?" overlay ----------------------------------
  * A layered, non-activating popup owned by the game window, sized to its client
  * area: the game keeps drawing underneath, dimmed. While it is up the keyboard
- * goes to the overlay, not the game. ESC opens it (and closes it again); Left /
- * Right / Tab choose, Enter or Space confirms, Y quits, N closes; the mouse works
- * too. The pad is not read here, so a controller still reaches the game. */
+ * goes to the overlay, not the game. ESC opens it (and closes it again); the arrows
+ * or Tab choose, Enter or Space confirms, Y quits, N closes; a click works too, and
+ * controller 1 does the same. Both menus are drawn by ../ui/nhl_ui.c, like config.exe. */
 static int s_q_active, s_q_sel;            /* sel: 0 = No (default), 1 = Yes */
 static HWND s_q_hwnd;
-static RECT s_q_btn[2];                    /* No, Yes, in overlay client coordinates */
+static NuiHits s_q_hits;                   /* what can be clicked, relative to the panel at s_q_px, s_q_py */
+static int s_q_px, s_q_py;
 static int s_q_cw, s_q_ch, s_q_ox, s_q_oy; /* what was last drawn */
 
 /* ---- F1: settings menu ------------------------------------------------------
  * The same layered overlay window as the quit prompt, in another mode, and the same pause
- * (clocks, vblank thread, flips and sound all stop while it is open). Up/Down choose a
- * line, Left/Right (or Enter) change it, Esc or F1 close it; the mouse works too. Choices
- * are saved at once in <install folder>\data\settings.ini, [display]:
+ * (clocks, vblank thread, flips and sound all stop while it is open). Two pages: VIDEO and
+ * CONTROLS (the key map, as in config.exe). Up/Down choose a line, Left/Right (or Enter)
+ * change it, Tab or Up from the first line reaches the page tabs, Esc or F1 close it; a
+ * click works too. Choices are saved at once in <install folder>\data\settings.ini, [display]:
  *   resolution_scale = 1..5   internal resolution, a multiple of the Xbox's 640x480
  *   vsync, anisotropy (1, 2, 4, 8, 16), fullscreen (see want_fullscreen_at_start),
  *   aspect = 0..3 (4:3, 16:9, 16:10, 21:9; see widescreen.h) */
@@ -211,7 +214,11 @@ static int s_set_active, s_set_sel, s_set_armed;
 extern volatile int nhl_input_block;           /* usb_gamepad.c override: the game sees neutral pads */
 static int s_pad_valid, s_unblock_wait;   /* controller 1 driving the overlay / waiting for its buttons to be released */
 static DWORD s_unblock_t;
-static RECT s_set_row[11];     /* SET_ITEMS */
+static int s_page;             /* 0 VIDEO, 1 CONTROLS */
+static int s_col, s_listen;    /* controls page: key slot, and whether it waits for a key */
+static unsigned char s_keys[NHL_KEYMAP_COUNT][2];
+static char s_set_msg[96];
+extern void nhl_keymap_reload(void);       /* keyboard.c override */
 static int s_ztex_flush;          /* zeta_as_texture: drop its cached copies */
 static void rt_reset_all(void);
 static int s_msaa = 1;            /* F1 anti-aliasing: 1 (off), 2, 4, 8 samples */
@@ -329,7 +336,7 @@ out:
 
 static void pack_init(void);
 static int pack_installed(void);
-static const unsigned SET_FPS_HZ[6] = { 30, 60, 120, 144, 240, 360 };   /* the last is "uncapped": more only costs CPU (1000 measured slower) */
+static const unsigned SET_FPS_HZ[5] = { 30, 60, 120, 144, 240 };   /* no "uncapped": 360 measured slower than 240 (Origin, 2026-12) */
 extern void xbox_set_vblank_hz(unsigned hz);   /* kernel_bridge.c override: the display rate the game sees */
 
 
@@ -403,7 +410,8 @@ static void settings_load(void)
     nhl_ws_set(cfg_get("aspect", 0));
     {   /* the game's frame rate is the rate of the display it is told it has; saved as that number of hertz */
         int hz = cfg_get("frame_rate", 60), i, best = 0, bd = 1 << 30;
-        for (i = 0; i < 6; i++)
+        if (hz <= 0 || hz > 240) hz = 240;   /* the old "Uncapped" (360 here, 0 on Linux) */
+        for (i = 0; i < 5; i++)
             if (abs((int)SET_FPS_HZ[i] - hz) < bd) { bd = abs((int)SET_FPS_HZ[i] - hz); best = i; }
         s_fpsi = best;
         if (SET_FPS_HZ[best] != 60) xbox_set_vblank_hz(SET_FPS_HZ[best]);
@@ -428,7 +436,7 @@ static void settings_load(void)
 }
 
 static const char *const SET_LABEL[SET_ITEMS] = {
-    "Render Scale", "Fullscreen", "Aspect Ratio", "Stretch image", "VSync", "Frame Rate", "Anti-aliasing", "Anisotropic filter", "Hi-res textures", "Close menu", "Quit game" };
+    "Render scale", "Fullscreen", "Aspect ratio", "Stretch image", "VSync", "Frame rate", "Anti-aliasing", "Anisotropic filter", "Hi-res textures", "CLOSE MENU", "QUIT GAME" };
 static const char *const SET_RES[5] = {
     "1x  640x480 (Native)", "2x  1280x960", "3x  1920x1440",
     "4x  2560x1920", "5x  3200x2400" };
@@ -436,7 +444,7 @@ static const char *const SET_OFFON[2] = { "Off", "On" };
 static const char *const SET_ANISO[5] = { "Off", "2x", "4x", "8x", "16x" };
 static const char *const SET_STRETCH[2] = { "Off (keeps shape)", "On (fills window)" };
 static const char *const SET_ASPECT[NHL_WS_MODES] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
-static const char *const SET_FPS[6] = { "30", "60 (original)", "120", "144", "240", "Uncapped (up to 360)" };
+static const char *const SET_FPS[5] = { "30", "60 (original)", "120", "144", "240" };
 static const char *const SET_AA[4] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
 
 /* Hi-res textures cannot be used without a pack, or at Render Scale 1x (native): that row is dark and skipped */
@@ -449,7 +457,7 @@ static int set_count(int i)
 {
     switch (i) {
     case IT_RES: case IT_ANISO: return 5;
-    case IT_FPS: return 6;
+    case IT_FPS: return 5;
     case IT_AA: return 4;
     case IT_ASPECT: return NHL_WS_MODES;
     case IT_FS: case IT_STRETCH: case IT_VSYNC: return 2;
@@ -513,105 +521,86 @@ static void set_put(int i, int v)
     }
 }
 
-static void set_draw(void)
+/* A panel_w x panel_h menu (nhl_ui.c), as large as fits in the window's mw x mh share, centred over the
+ * dimmed game and shown in the layered window. Both directions use one scale. */
+static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
 {
-    RECT cr, rr;
-    POINT o = { 0, 0 };
-    int cw, ch, dw, dh, dx, dy, rh, i, x, y;
-    BITMAPINFO bi;
-    void *bits = NULL;
-    HDC sdc, mdc;
-    HBITMAP bm;
-    HGDIOBJ oldbm, oldf;
-    HFONT ft, fr;
-    uint32_t *px;
+    RECT cr;
+    POINT o = { 0, 0 }, p0 = { 0, 0 };
+    NuiGdi back, panel;
     BLENDFUNCTION bf;
-    POINT p0 = { 0, 0 };
     SIZE sz;
-    HBRUSH br;
+    HDC sdc;
+    float sc, sy;
+    int cw, ch, pw, ph, x, y, i;
 
     if (!s_q_hwnd || !g.hwnd || IsIconic(g.hwnd)) return;
     GetClientRect(g.hwnd, &cr);
     ClientToScreen(g.hwnd, &o);
     cw = cr.right; ch = cr.bottom;
     if (cw <= 0 || ch <= 0) return;
-    memset(&bi, 0, sizeof bi);
-    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    sc = cw * mw / panel_w;
+    sy = ch * mh / panel_h;
+    if (sy < sc) sc = sy;
+    pw = (int)(panel_w * sc + 0.5f); ph = (int)(panel_h * sc + 0.5f);
+    if (pw < 1 || ph < 1 || pw > cw || ph > ch) return;
     sdc = GetDC(NULL);
-    mdc = CreateCompatibleDC(sdc);
-    bm = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bm || !bits) { if (bm) DeleteObject(bm); DeleteDC(mdc); ReleaseDC(NULL, sdc); return; }
-    oldbm = SelectObject(mdc, bm);
-    px = (uint32_t *)bits;
-    for (i = 0; i < cw * ch; i++) px[i] = 0x96000000u;
-
-    rh = ch * 65 / 1000; if (rh < 22) rh = 22;
-    dw = rh * 17;
-    if (dw > cw * 95 / 100) { dw = cw * 95 / 100; rh = dw / 17; }
-    dh = rh * 143 / 10;
-    dx = (cw - dw) / 2; dy = (ch - dh) / 2;
-    SetRect(&rr, dx, dy, dx + dw, dy + dh);
-    br = CreateSolidBrush(RGB(255, 122, 0)); FillRect(mdc, &rr, br); DeleteObject(br);
-    InflateRect(&rr, -(dh / 52 + 2), -(dh / 52 + 2));          /* a frame thinner than the rows' margin */
-    br = CreateSolidBrush(RGB(14, 22, 40)); FillRect(mdc, &rr, br); DeleteObject(br);
-
-    SetBkMode(mdc, TRANSPARENT);
-    ft = CreateFontA(-(rh * 80 / 100), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Impact");
-    fr = CreateFontA(-(rh * 56 / 100), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Bahnschrift SemiCondensed");
-    oldf = SelectObject(mdc, ft);
-    SetTextColor(mdc, RGB(255, 255, 255));
-    SetRect(&rr, dx, dy + rh / 4, dx + dw, dy + rh * 13 / 10);
-    DrawTextA(mdc, "SETTINGS", -1, &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(mdc, fr);
-    for (i = 0; i < SET_ITEMS; i++) {
-        int sel = (i == s_set_sel);
-        char buf[96];
-        y = dy + rh * 14 / 10 + i * rh;
-        x = dx + rh / 3;
-        SetRect(&s_set_row[i], x, y, dx + dw - rh / 3, y + rh * 82 / 100);
-        br = CreateSolidBrush(sel ? RGB(255, 122, 0) : set_disabled(i) ? RGB(28, 34, 46) : RGB(52, 60, 78));   /* the quit prompt's buttons */
-        FillRect(mdc, &s_set_row[i], br); DeleteObject(br);
-        SetTextColor(mdc, sel ? RGB(10, 10, 14) : set_disabled(i) ? RGB(92, 100, 114) : RGB(200, 210, 225));
-        rr = s_set_row[i]; rr.left += rh / 3;
-        DrawTextA(mdc, SET_LABEL[i], -1, &rr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        rr = s_set_row[i]; rr.right -= rh / 3;
-        if (set_count(i))
-            snprintf(buf, sizeof buf, "<  %s  >", set_text(i));
-        else if (i == IT_QUIT && s_set_armed)
-            snprintf(buf, sizeof buf, "press again to quit");
-        else if (i == IT_HIRES)
-            snprintf(buf, sizeof buf, "%s", set_text(i));
-        else
-            buf[0] = 0;
-        DrawTextA(mdc, buf, -1, &rr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    if (!nui_gdi_begin(&back, sdc, cw, ch)) { ReleaseDC(NULL, sdc); return; }
+    if (!nui_gdi_begin(&panel, sdc, pw, ph)) { nui_gdi_end(&back); ReleaseDC(NULL, sdc); return; }
+    panel.c.s = sc;
+    if (quit) {
+        nui_quit(&panel.c, s_q_sel, &s_q_hits);
+    } else {
+        NuiSettings u;
+        memset(&u, 0, sizeof u);
+        u.f1 = 1;
+        u.tabs[0] = "VIDEO"; u.tabs[1] = "CONTROLS";
+        u.ntabs = 2;
+        u.tab = s_page;
+        u.page = s_page ? NUI_PAGE_CONTROLS : NUI_PAGE_VIDEO;
+        u.sel = s_set_sel;
+        u.col = s_col;
+        u.listening = s_listen;
+        u.keys = (const unsigned char (*)[2])s_keys;
+        if (!s_page) {
+            for (i = 0; i < IT_CLOSE; i++) {
+                u.rows[i].label = SET_LABEL[i];
+                u.rows[i].value = set_text(i);
+                u.rows[i].disabled = set_disabled(i);
+            }
+            u.nrows = IT_CLOSE;
+            u.buttons[0] = SET_LABEL[IT_CLOSE];
+            u.buttons[1] = s_set_armed ? "PRESS AGAIN" : SET_LABEL[IT_QUIT];
+            u.nbuttons = 2;
+        }
+        u.help = s_set_msg[0] ? s_set_msg
+               : s_page ? "Enter picks a slot, Del clears  -  F1 or Esc closes"
+                        : "F1 or Esc closes  -  saved at once";
+        nui_settings(&panel.c, &u, &s_q_hits);
     }
-    SetTextColor(mdc, RGB(150, 162, 182));
-    SetRect(&rr, dx + rh / 3, dy + rh * 14 / 10 + SET_ITEMS * rh + rh / 6, dx + dw - rh / 3, dy + dh - rh / 8);
-    {
-        HFONT fh = CreateFontA(-(rh * 38 / 100), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Bahnschrift SemiCondensed");
-        HGDIOBJ prev = SelectObject(mdc, fh);
-        DrawTextA(mdc, "Up/Down choose, Left/Right change, Enter or A confirms. Saved automatically. F1, Esc or B closes.", -1, &rr, DT_LEFT | DT_WORDBREAK);
-        SelectObject(mdc, prev);
-        DeleteObject(fh);
-    }
-    SelectObject(mdc, oldf);
-    DeleteObject(ft); DeleteObject(fr);
     GdiFlush();
-    for (y = dy; y < dy + dh; y++)
-        for (x = dx; x < dx + dw; x++)
-            px[(size_t)y * cw + x] |= 0xFF000000u;
-
+    s_q_px = (cw - pw) / 2; s_q_py = (ch - ph) / 2;
+    for (i = 0; i < cw * ch; i++) back.c.px[i] = 0x96000000u;          /* dim: black, alpha 150 */
+    for (y = 0; y < ph; y++)
+        for (x = 0; x < pw; x++) {                                      /* premultiplied "over" */
+            uint32_t src = panel.c.px[(size_t)y * pw + x], *d = &back.c.px[(size_t)(y + s_q_py) * cw + x + s_q_px];
+            uint32_t a = src >> 24, ia = 255 - a;
+            if (a == 255) *d = src;
+            else if (a) *d = src + (((a ? 150u : 0u) * ia / 255) << 24);
+        }
     bf.BlendOp = AC_SRC_OVER; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = AC_SRC_ALPHA;
     sz.cx = cw; sz.cy = ch;
-    UpdateLayeredWindow(s_q_hwnd, sdc, &o, &sz, mdc, &p0, 0, &bf, ULW_ALPHA);
+    UpdateLayeredWindow(s_q_hwnd, sdc, &o, &sz, back.dc, &p0, 0, &bf, ULW_ALPHA);
     s_q_cw = cw; s_q_ch = ch; s_q_ox = o.x; s_q_oy = o.y;
-    SelectObject(mdc, oldbm);
-    DeleteObject(bm); DeleteDC(mdc); ReleaseDC(NULL, sdc);
+    nui_gdi_end(&panel);
+    nui_gdi_end(&back);
+    ReleaseDC(NULL, sdc);
 }
 
+static void set_draw(void) { overlay_show(NUI_F1_W, NUI_F1_H, 0.97f, 0.94f, 0); }
+
 static void quit_close(void);
+static int quit_key(WPARAM w, LPARAM l, int down);
 
 /* Left/Right/Enter on line i. */
 static void set_change(int i, int dir)
@@ -632,23 +621,112 @@ static void set_change(int i, int dir)
     set_draw();
 }
 
+static void set_page(int page)
+{
+    s_page = page & 1;
+    if (s_set_sel >= 0) s_set_sel = 0;
+    s_col = 0; s_listen = 0; s_set_armed = 0; s_set_msg[0] = 0;
+}
+
+static void keys_changed(void)
+{
+    if (!nui_keys_save(s_keys)) snprintf(s_set_msg, sizeof s_set_msg, "The keys could not be saved.");
+    nhl_keymap_reload();
+}
+
+/* The key pressed while a slot waits for one; Esc cancels. */
+static void set_listen_key(int vk)
+{
+    char n[24];
+    if (vk == VK_ESCAPE) { s_listen = 0; s_set_msg[0] = 0; set_draw(); return; }
+    nui_key_name(vk, n, sizeof n);
+    if (nui_key_reserved(vk) || vk > 255) {
+        snprintf(s_set_msg, sizeof s_set_msg, "%s is used by the game itself. Press another key.", n);
+    } else if (s_set_sel >= 0 && s_set_sel < NUI_KEYS) {
+        nui_key_assign(s_keys, nui_key_order[s_set_sel], s_col, vk);
+        s_listen = 0; s_set_msg[0] = 0;
+        keys_changed();
+    }
+    set_draw();
+}
+
+static void listen_start(void)
+{
+    s_listen = 1;
+    snprintf(s_set_msg, sizeof s_set_msg, "Press the new key  (Esc cancels)");
+}
+
 static int set_key(WPARAM w, LPARAM l, int down)
 {
     int repeat = (l & (1L << 30)) != 0;
     if (!down) return 1;
     if (w == VK_ESCAPE || w == VK_F1) { if (!repeat) quit_close(); return 1; }
-    if (w == VK_UP || w == VK_DOWN) {
-        do s_set_sel = (s_set_sel + (w == VK_UP ? SET_ITEMS - 1 : 1)) % SET_ITEMS;
-        while (set_disabled(s_set_sel));
-        s_set_armed = 0;
+    if (w == VK_TAB) { if (!repeat) set_page(s_page + 1); set_draw(); return 1; }
+    s_set_msg[0] = 0;
+    if (s_set_sel < 0) {                                     /* the tab row */
+        if (w == VK_LEFT) { set_page(0); }
+        else if (w == VK_RIGHT) { set_page(1); }
+        else if (w == VK_DOWN || w == VK_RETURN || w == VK_SPACE) s_set_sel = 0;
         set_draw();
-    } else if (w == VK_LEFT) set_change(s_set_sel, -1);
-    else if (w == VK_RIGHT) set_change(s_set_sel, +1);
-    else if ((w == VK_RETURN || w == VK_SPACE) && !repeat)
+    } else if (s_page) {                                     /* CONTROLS */
+        if (w == VK_UP || w == VK_DOWN || w == VK_LEFT || w == VK_RIGHT)
+            nui_key_move(&s_set_sel, &s_col, w == VK_LEFT ? -1 : w == VK_RIGHT ? 1 : 0,
+                         w == VK_UP ? -1 : w == VK_DOWN ? 1 : 0, 0);
+        else if ((w == VK_RETURN || w == VK_SPACE) && !repeat) listen_start();
+        else if (w == VK_DELETE) { s_keys[nui_key_order[s_set_sel]][s_col] = 0; keys_changed(); }
+        set_draw();
+    } else if (w == VK_UP) {
+        s_set_armed = 0;
+        do s_set_sel--; while (s_set_sel >= 0 && set_disabled(s_set_sel));
+        set_draw();
+    } else if (w == VK_DOWN) {
+        s_set_armed = 0;
+        do { if (s_set_sel < SET_ITEMS - 1) s_set_sel++; } while (set_disabled(s_set_sel));
+        set_draw();
+    } else if (w == VK_LEFT || w == VK_RIGHT) {
+        if (s_set_sel >= IT_CLOSE) {                         /* the two buttons are side by side */
+            s_set_sel = w == VK_LEFT ? IT_CLOSE : IT_QUIT;
+            s_set_armed = 0;
+            set_draw();
+        } else set_change(s_set_sel, w == VK_LEFT ? -1 : +1);
+    } else if ((w == VK_RETURN || w == VK_SPACE) && !repeat)
         set_change(s_set_sel, set_count(s_set_sel) ? +1 : 0);
     return 1;
 }
 
+/* A click on the game window while a menu is open (the overlay window lets it through). */
+static void overlay_click(int x, int y, int right)
+{
+    const NuiHit *h = nui_hit(&s_q_hits, x - s_q_px, y - s_q_py);
+    if (s_set_active && s_listen) { s_listen = 0; s_set_msg[0] = 0; if (!h) set_draw(); }
+    if (!h) return;
+    if (!s_set_active) {                                     /* the quit prompt */
+        if (right || h->kind != NUI_HIT_ROW) return;
+        s_q_sel = h->id;
+        quit_key(VK_RETURN, 0, 1);
+        return;
+    }
+    s_set_msg[0] = 0;
+    switch (h->kind) {
+    case NUI_HIT_TAB: set_page(h->id); break;
+    case NUI_HIT_ROW: if (!set_disabled(h->id)) s_set_sel = h->id; s_set_armed = 0; break;
+    case NUI_HIT_PREV: case NUI_HIT_NEXT:
+        s_set_sel = h->id;
+        set_change(h->id, h->kind == NUI_HIT_PREV || right ? -1 : +1);
+        return;
+    case NUI_HIT_KEY:
+        s_set_sel = h->id; s_col = h->sub;
+        if (right) { s_keys[nui_key_order[h->id]][h->sub] = 0; keys_changed(); }
+        else listen_start();
+        break;
+    case NUI_HIT_BUTTON:
+        if (right) return;
+        s_set_sel = IT_CLOSE + h->id;
+        set_change(s_set_sel, 0);
+        return;
+    }
+    set_draw();
+}
 
 static void quit_draw(void);
 static void quit_close(void);
@@ -666,79 +744,8 @@ static LRESULT CALLBACK quit_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static void quit_draw(void)
 {
-    RECT cr;
     if (s_set_active) { set_draw(); return; }
-    POINT o = { 0, 0 };
-    int cw, ch, dw, dh, dx, dy, bw, bh, by, x, y, i;
-    BITMAPINFO bi;
-    void *bits = NULL;
-    HDC sdc, mdc;
-    HBITMAP bm;
-    HGDIOBJ oldbm, oldf;
-    HFONT ft, fb;
-    uint32_t *px;
-    BLENDFUNCTION bf;
-    POINT p0 = { 0, 0 };
-    SIZE sz;
-    RECT dr;
-    HBRUSH br;
-
-    if (!s_q_hwnd || !g.hwnd || IsIconic(g.hwnd)) return;
-    GetClientRect(g.hwnd, &cr);
-    ClientToScreen(g.hwnd, &o);
-    cw = cr.right; ch = cr.bottom;
-    if (cw <= 0 || ch <= 0) return;
-    memset(&bi, 0, sizeof bi);
-    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    sdc = GetDC(NULL);
-    mdc = CreateCompatibleDC(sdc);
-    bm = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bm || !bits) { if (bm) DeleteObject(bm); DeleteDC(mdc); ReleaseDC(NULL, sdc); return; }
-    oldbm = SelectObject(mdc, bm);
-    px = (uint32_t *)bits;
-    for (i = 0; i < cw * ch; i++) px[i] = 0x96000000u;          /* dim: black, alpha 150 */
-
-    dw = ch * 4 / 5; if (dw > cw * 9 / 10) dw = cw * 9 / 10;
-    dh = dw * 9 / 20;
-    dx = (cw - dw) / 2; dy = (ch - dh) / 2;
-    SetRect(&dr, dx, dy, dx + dw, dy + dh);
-    br = CreateSolidBrush(RGB(255, 122, 0)); FillRect(mdc, &dr, br); DeleteObject(br);
-    InflateRect(&dr, -dh / 40 - 2, -dh / 40 - 2);
-    br = CreateSolidBrush(RGB(14, 22, 40)); FillRect(mdc, &dr, br); DeleteObject(br);
-
-    bw = dw * 3 / 10; bh = dh * 28 / 100; by = dy + dh * 58 / 100;
-    SetRect(&s_q_btn[0], dx + dw / 2 - bw - dw / 25, by, dx + dw / 2 - dw / 25, by + bh);
-    SetRect(&s_q_btn[1], dx + dw / 2 + dw / 25, by, dx + dw / 2 + dw / 25 + bw, by + bh);
-    SetBkMode(mdc, TRANSPARENT);
-    ft = CreateFontA(-(dh * 17 / 100), 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Bahnschrift SemiCondensed");
-    fb = CreateFontA(-(dh * 15 / 100), 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Bahnschrift SemiCondensed");
-    oldf = SelectObject(mdc, ft);
-    SetTextColor(mdc, RGB(255, 255, 255));
-    SetRect(&dr, dx, dy + dh * 12 / 100, dx + dw, dy + dh * 50 / 100);
-    DrawTextA(mdc, "Do you want to quit?", -1, &dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(mdc, fb);
-    for (i = 0; i < 2; i++) {
-        int on = (s_q_sel == i);
-        br = CreateSolidBrush(on ? RGB(255, 122, 0) : RGB(52, 60, 78));
-        FillRect(mdc, &s_q_btn[i], br); DeleteObject(br);
-        SetTextColor(mdc, on ? RGB(10, 10, 14) : RGB(200, 210, 225));
-        DrawTextA(mdc, i ? "YES" : "NO", -1, &s_q_btn[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-    SelectObject(mdc, oldf);
-    DeleteObject(ft); DeleteObject(fb);
-    GdiFlush();
-    for (y = dy; y < dy + dh; y++)                                /* the dialog itself is opaque */
-        for (x = dx; x < dx + dw; x++)
-            px[(size_t)y * cw + x] |= 0xFF000000u;
-
-    bf.BlendOp = AC_SRC_OVER; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = AC_SRC_ALPHA;
-    sz.cx = cw; sz.cy = ch;
-    UpdateLayeredWindow(s_q_hwnd, sdc, &o, &sz, mdc, &p0, 0, &bf, ULW_ALPHA);
-    s_q_cw = cw; s_q_ch = ch; s_q_ox = o.x; s_q_oy = o.y;
-    SelectObject(mdc, oldbm);
-    DeleteObject(bm); DeleteDC(mdc); ReleaseDC(NULL, sdc);
+    overlay_show(NUI_QUIT_W, NUI_QUIT_H, 0.92f, NUI_QUIT_H / 576.0f, 1);
 }
 
 static void quit_open(void)
@@ -790,7 +797,7 @@ static void quit_close(void)
         s_unblock_wait = 1; s_unblock_t = GetTickCount();         /* neutral until the buttons are released */
     }
     s_q_active = 0;
-    s_set_active = 0; s_set_armed = 0;
+    s_set_active = 0; s_set_armed = 0; s_listen = 0;
     if (s_q_hwnd) ShowWindow(s_q_hwnd, SW_HIDE);
 }
 
@@ -827,6 +834,11 @@ static void pad_overlay_poll(void)
     if (!s_pad_valid) { s_pad_prev = b; s_pad_valid = 1; return; }   /* what was held when it opened is not a press */
     press = (WORD)(b & ~s_pad_prev);
     dirs = (WORD)(b & 0x000F);
+    if (s_set_active && s_listen) {
+        if (press & 0x2010) set_listen_key(VK_ESCAPE);            /* B or Start: cancel */
+        s_pad_prev = b;
+        return;
+    }
     if (press & 0x1000) quit_key(VK_RETURN, 0, 1);                /* A */
     if (press & 0x2000) quit_key(VK_ESCAPE, 0, 1);                /* B */
     else if (press & 0x0010) quit_key(VK_ESCAPE, 0, 1);           /* Start */
@@ -859,6 +871,8 @@ static void pad_unblock_tick(void)
 static void set_open(void)
 {
     s_set_active = 1; s_set_sel = 0; s_set_armed = 0;
+    s_col = 0; s_listen = 0; s_set_msg[0] = 0;
+    nui_keys_load(s_keys);
     quit_open();
 }
 
@@ -913,8 +927,9 @@ static int quit_key(WPARAM w, LPARAM l, int down)
         return 1;
     }
     if (!s_q_active) return 0;
-    if (down && (w == VK_LEFT || w == VK_RIGHT || w == VK_TAB || w == 'A' || w == 'D')) {
-        s_q_sel = (w == VK_LEFT || w == 'A') ? 0 : (w == VK_RIGHT || w == 'D') ? 1 : !s_q_sel;
+    if (down && (w == VK_LEFT || w == VK_RIGHT || w == VK_UP || w == VK_DOWN || w == VK_TAB ||
+                 w == 'A' || w == 'D' || w == 'W' || w == 'S')) {
+        s_q_sel = (w == VK_LEFT || w == VK_UP || w == 'A' || w == 'W') ? 0 : w == VK_TAB ? !s_q_sel : 1;
         quit_draw();
     } else if (down && !repeat && (w == VK_RETURN || w == VK_SPACE)) {
         if (s_q_sel) { NHL_NOTE_EXIT("quit chosen in the Esc menu"); TerminateProcess(GetCurrentProcess(), 0); }
@@ -950,6 +965,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         TerminateProcess(GetCurrentProcess(), 0);
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        if (s_set_active && s_listen) {     /* the F1 controls page is waiting for this key */
+            if (!(l & (1L << 30))) set_listen_key((int)w);
+            return 0;
+        }
         if (w == VK_F11 && f11_on()) {  /* RECOMP_F11_FULLSCREEN: ours, never the game's */
             if (!(l & (1L << 30))) user_toggle_fullscreen(h);
             return 0;
@@ -978,8 +997,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         keylog((int)w, 0);
         xbox_InputKeySet((int)w, 0);
         return 0;
-    case WM_SETCURSOR:              /* borderless fullscreen: no mouse pointer over the game */
-        if (s_fs && LOWORD(l) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+    case WM_SETCURSOR:              /* borderless fullscreen: no mouse pointer over the game, except in a menu */
+        if (s_fs && LOWORD(l) == HTCLIENT) {
+            SetCursor(s_q_active ? LoadCursorA(NULL, IDC_ARROW) : NULL);
+            return TRUE;
+        }
+        break;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN:
+        if (s_q_active) { overlay_click((short)LOWORD(l), (short)HIWORD(l), m == WM_RBUTTONDOWN); return 0; }
         break;
     case WM_KILLFOCUS:
         xbox_InputKeysClear();
@@ -1422,15 +1447,32 @@ typedef struct {
 
 /* One pixel shader per distinct combiner program (the words become literals; see SPEC in the
    hlsl). The generic dynamic shader (g.ps_rc) is the fallback if a specialisation fails. */
-typedef struct { uint64_t key; ID3D11PixelShader *ps; } RcSpec;
+/* `building`: the entry is reserved and its shader is being compiled (the shader prebuild
+   runs on worker threads, d3d11_shader_keys.inc); until then draws use g.ps_rc. Entries are
+   only added under s_spec_cs and published by the s_nspec increment, so lookups need no lock. */
+typedef struct { uint64_t key; ID3D11PixelShader *ps; volatile LONG building; } RcSpec;
 #define RC_SPEC_MAX 4096
 static RcSpec s_spec[RC_SPEC_MAX];
-static uint32_t s_nspec, s_spec_fail;
+static volatile uint32_t s_nspec;
+static uint32_t s_spec_fail;
 static uint64_t s_spec_ms;
-
-static ID3D11PixelShader *rc_get_ps(const RcConsts *c)
+static CRITICAL_SECTION s_spec_cs;
+static volatile LONG s_spec_cs_state;
+static void spec_lock(int on)
 {
-    uint32_t n = c->hdr[0] & 255u, i;
+    if (s_spec_cs_state != 2) {
+        if (InterlockedCompareExchange(&s_spec_cs_state, 1, 0) == 0) {
+            InitializeCriticalSection(&s_spec_cs);
+            InterlockedExchange(&s_spec_cs_state, 2);
+        }
+        while (s_spec_cs_state != 2) Sleep(0);
+    }
+    if (on) EnterCriticalSection(&s_spec_cs); else LeaveCriticalSection(&s_spec_cs);
+}
+
+static ID3D11PixelShader *rc_get_ps_x(const RcConsts *c, int *created)
+{
+    uint32_t n = c->hdr[0] & 255u, i, at;
     uint64_t h = 1469598103934665603ull;
     char *src;
     size_t cap, len;
@@ -1438,6 +1480,7 @@ static ID3D11PixelShader *rc_get_ps(const RcConsts *c)
     ID3D11PixelShader *ps = NULL;
     DWORD t0;
 
+    if (created) *created = 0;
     if (n > 8u) n = 8u;
     for (i = 0; i < 4; i++) { h ^= c->hdr[i]; h *= 1099511628211ull; }
     for (i = 0; i < n; i++) {
@@ -1445,11 +1488,20 @@ static ID3D11PixelShader *rc_get_ps(const RcConsts *c)
         for (k = 0; k < 4; k++) { h ^= c->stg[2 * i][k]; h *= 1099511628211ull; }
     }
     for (i = 0; i < s_nspec; i++)
-        if (s_spec[i].key == h) return s_spec[i].ps ? s_spec[i].ps : g.ps_rc;
-    if (s_nspec >= RC_SPEC_MAX) return g.ps_rc;
+        if (s_spec[i].key == h) return (!s_spec[i].building && s_spec[i].ps) ? s_spec[i].ps : g.ps_rc;
+    spec_lock(1);
+    for (; i < s_nspec; i++)                      /* added by another thread meanwhile */
+        if (s_spec[i].key == h) { spec_lock(0); return (!s_spec[i].building && s_spec[i].ps) ? s_spec[i].ps : g.ps_rc; }
+    if (s_nspec >= RC_SPEC_MAX) { spec_lock(0); return g.ps_rc; }
+    at = s_nspec;
+    s_spec[at].key = h; s_spec[at].ps = NULL; s_spec[at].building = 1;
+    MemoryBarrier();
+    s_nspec = at + 1;
+    spec_lock(0);
+    if (created) *created = 1;
     cap = sizeof k_hlsl_rc + 2048;
     src = (char *)malloc(cap);
-    if (!src) return g.ps_rc;
+    if (!src) { s_spec_fail++; MemoryBarrier(); s_spec[at].building = 0; return g.ps_rc; }
     len = (size_t)snprintf(src, 2048, "#define SPEC 1\n#define SPEC_H0 %uu\n#define SPEC_H1 %uu\n"
                            "#define SPEC_H2 %uu\n#define SPEC_H3 %uu\n#define SPEC_N %uu\n#define SPEC_WORDS ",
                            c->hdr[0], c->hdr[1], c->hdr[2], c->hdr[3], n);
@@ -1470,12 +1522,13 @@ static ID3D11PixelShader *rc_get_ps(const RcConsts *c)
         ID3D10Blob_Release(blob);
     }
     if (!ps) s_spec_fail++;
-    s_spec[s_nspec].key = h;
-    s_spec[s_nspec].ps = ps;
-    s_nspec++;
+    s_spec[at].ps = ps;
+    MemoryBarrier();
+    s_spec[at].building = 0;
     s_spec_ms += GetTickCount() - t0;
     return ps ? ps : g.ps_rc;
 }
+static ID3D11PixelShader *rc_get_ps(const RcConsts *c) { return rc_get_ps_x(c, NULL); }
 
 static void init_rc_pipeline(void)
 {
@@ -1538,7 +1591,9 @@ static void init_rc_pipeline(void)
     logf_("combiner path ready (ps_4_0)\n");
 }
 
+static void k_note_vs(const Nv2aGpuVs *e);   /* d3d11_shader_keys.inc */
 #include "d3d11_gvs.inc"
+#include "d3d11_shader_keys.inc"
 
 static int init_pipeline(void)
 {
@@ -3036,7 +3091,11 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
                 ID3D11DeviceContext_IASetVertexBuffers(g.ctx, 0, 2, vbs, strs, offs);
                 ID3D11DeviceContext_VSSetShader(g.ctx, g.vs_rc, NULL, 0);
                 ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
-                ID3D11DeviceContext_PSSetShader(g.ctx, rc_get_ps(&rcc), NULL, 0);
+                {   int created = 0;
+                    ID3D11PixelShader *ps = rc_get_ps_x(&rcc, &created);
+                    if (created) k_note_ps(&rcc, x->gpu);    /* shader keys: this PC's list and the log */
+                    ID3D11DeviceContext_PSSetShader(g.ctx, ps, NULL, 0);
+                }
                 ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 2, pcb);
                 ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 4, rc_srv);
                 ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 4, rc_smp);
@@ -3302,7 +3361,24 @@ static int thread_cpu_snapshot(ThreadCpu *out)
  * flip thread resolves the samples of a long interval to function names (DbgHelp,
  * loaded at run time) and prints the top ones per busy thread. */
 #define SMP_MAX 60000
-typedef struct { DWORD tid; uint64_t rip; } Sample;
+typedef struct { DWORD tid; uint64_t rip, caller[2]; } Sample;
+/* Two frames up from a suspended thread's context (x64 unwind data; leaf functions have none). */
+static void sampler_unwind(CONTEXT *cx, uint64_t out[2])
+{
+    int i;
+    out[0] = out[1] = 0;
+    __try {
+        for (i = 0; i < 2; i++) {
+            DWORD64 img = 0, est = 0;
+            PVOID hd = NULL;
+            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(cx->Rip, &img, NULL);
+            if (rf) RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, cx->Rip, rf, cx, &hd, &est, NULL);
+            else { cx->Rip = *(DWORD64 *)(uintptr_t)cx->Rsp; cx->Rsp += 8; }
+            if (!cx->Rip) return;
+            out[i] = cx->Rip;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
 static Sample s_smp[SMP_MAX];
 static volatile LONG s_smp_n;
 static volatile LONG s_smp_run;
@@ -3328,12 +3404,13 @@ static DWORD WINAPI sampler_main(LPVOID arg)
                         if (SuspendThread(h) != (DWORD)-1) {
                             CONTEXT cx;
                             memset(&cx, 0, sizeof cx);
-                            cx.ContextFlags = CONTEXT_CONTROL;
+                            cx.ContextFlags = CONTEXT_FULL;
                             if (GetThreadContext(h, &cx)) {
                                 LONG k = s_smp_n;
                                 if (k < SMP_MAX) {
                                     s_smp[k].tid = te.th32ThreadID;
                                     s_smp[k].rip = cx.Rip;
+                                    sampler_unwind(&cx, s_smp[k].caller);
                                     s_smp_n = k + 1;
                                 }
                             }
@@ -3364,6 +3441,143 @@ static void sampler_start(void)
         if (si) si(GetCurrentProcess(), NULL, TRUE);
     }
     CreateThread(NULL, 0, sampler_main, NULL, 0, NULL);
+}
+
+/* RECOMP_PROF_DUMP=<file> (profiling builds): the sampler runs from the first frame; creating
+ * <file>.reset empties it, creating <file>.go writes every thread's sample counts per function
+ * (or per module where there is no symbol), busiest first, to <file>. */
+static void smp_name(uint64_t addr, char *name, size_t cap)
+{
+    union { SYMBOL_INFO si; char pad[sizeof(SYMBOL_INFO) + 128]; } u;
+    DWORD64 disp = 0;
+    HMODULE m = NULL;
+    char mod[MAX_PATH] = "";
+    snprintf(name, cap, "?");
+    if (!addr) { snprintf(name, cap, "-"); return; }
+    memset(&u, 0, sizeof u);
+    u.si.SizeOfStruct = sizeof(SYMBOL_INFO);
+    u.si.MaxNameLen = 127;
+    if (s_SymFromAddr && s_SymFromAddr(GetCurrentProcess(), addr, &disp, &u.si) && u.si.NameLen && disp < (1u << 20)) {
+        snprintf(name, cap, "%s", u.si.Name);
+        return;
+    }
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)(uintptr_t)addr, &m) && GetModuleFileNameA(m, mod, sizeof mod)) {
+        const char *b = strrchr(mod, '\\');
+        snprintf(name, cap, "[%s]", b ? b + 1 : mod);
+    }
+}
+/* Leaf <- caller <- caller's caller, per thread, for the busiest threads. */
+static void sampler_dump_chains(FILE *f, const DWORD *tids, int ntid)
+{
+    typedef struct { DWORD tid; int n; char s[200]; } Chain;
+    static Chain ch[8192];
+    int nc = 0, i, j, t;
+    LONG n = s_smp_n, k;
+    for (k = 0; k < n; k++) {
+        char a[64], b[64], c[64], s[200];
+        for (t = 0; t < ntid && tids[t] != s_smp[k].tid; t++) ;
+        if (t == ntid) continue;
+        smp_name(s_smp[k].rip, a, sizeof a);
+        if (strstr(a, "Wait") || strstr(a, "DelayExecution")) continue;
+        smp_name(s_smp[k].caller[0], b, sizeof b);
+        smp_name(s_smp[k].caller[1], c, sizeof c);
+        snprintf(s, sizeof s, "%s <- %s <- %s", a, b, c);
+        for (i = 0; i < nc && !(ch[i].tid == s_smp[k].tid && !strcmp(ch[i].s, s)); i++) ;
+        if (i == nc) { if (nc == 8192) continue; ch[nc].tid = s_smp[k].tid; ch[nc].n = 0; snprintf(ch[nc].s, sizeof ch[nc].s, "%s", s); nc++; }
+        ch[i].n++;
+    }
+    for (i = 0; i < nc; i++) for (j = i + 1; j < nc; j++) if (ch[j].n > ch[i].n) { Chain x = ch[i]; ch[i] = ch[j]; ch[j] = x; }
+    for (t = 0; t < ntid; t++) {
+        int shown = 0;
+        fprintf(f, "\n== chains, thread %lu\n", (unsigned long)tids[t]);
+        for (i = 0; i < nc && shown < 30; i++)
+            if (ch[i].tid == tids[t]) { fprintf(f, "%6d  %s\n", ch[i].n, ch[i].s); shown++; }
+    }
+}
+static void sampler_dump(const char *path)
+{
+    typedef struct { DWORD tid; uint64_t fn; int n; char name[120]; } Agg;
+    static Agg agg[8192];
+    struct { DWORD tid; int n; } th[64];
+    int na = 0, nth = 0, i, j, t;
+    LONG n = s_smp_n, k;
+    FILE *f;
+    for (k = 0; k < n; k++) {
+        union { SYMBOL_INFO si; char pad[sizeof(SYMBOL_INFO) + 128]; } u;
+        DWORD64 disp = 0, fn = s_smp[k].rip;
+        char name[120] = "?";
+        memset(&u, 0, sizeof u);
+        u.si.SizeOfStruct = sizeof(SYMBOL_INFO);
+        u.si.MaxNameLen = 127;
+        if (s_SymFromAddr && s_SymFromAddr(GetCurrentProcess(), s_smp[k].rip, &disp, &u.si) && u.si.NameLen && disp < (1u << 20)) {
+            fn = u.si.Address;
+            snprintf(name, sizeof name, "%s", u.si.Name);
+        } else {
+            HMODULE m = NULL;
+            char mod[MAX_PATH] = "";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   (LPCSTR)(uintptr_t)s_smp[k].rip, &m) && GetModuleFileNameA(m, mod, sizeof mod)) {
+                const char *b = strrchr(mod, '\\');
+                snprintf(name, sizeof name, "[%s]", b ? b + 1 : mod);
+                fn = (uint64_t)(uintptr_t)m;
+            }
+        }
+        for (t = 0; t < nth && th[t].tid != s_smp[k].tid; t++) ;
+        if (t == nth && nth < 64) { th[nth].tid = s_smp[k].tid; th[nth].n = 0; nth++; }
+        if (t < nth) th[t].n++;
+        for (i = 0; i < na && !(agg[i].tid == s_smp[k].tid && agg[i].fn == fn); i++) ;
+        if (i == na) {
+            if (na == 8192) continue;
+            agg[na].tid = s_smp[k].tid; agg[na].fn = fn; agg[na].n = 0;
+            snprintf(agg[na].name, sizeof agg[na].name, "%s", name);
+            na++;
+        }
+        agg[i].n++;
+    }
+    /* rank threads by samples outside wait functions (every thread gets one sample per pass) */
+    for (t = 0; t < nth; t++) {
+        int busy = 0;
+        for (i = 0; i < na; i++)
+            if (agg[i].tid == th[t].tid && !strstr(agg[i].name, "Wait") && !strstr(agg[i].name, "DelayExecution")
+                && !strstr(agg[i].name, "RemoveIoCompletion") && !strstr(agg[i].name, "SignalAndWait"))
+                busy += agg[i].n;
+        th[t].n = busy;
+    }
+    for (i = 0; i < nth; i++) for (j = i + 1; j < nth; j++) if (th[j].n > th[i].n) { int tn = th[i].n; DWORD td = th[i].tid; th[i] = th[j]; th[j].n = tn; th[j].tid = td; }
+    for (i = 0; i < na; i++) for (j = i + 1; j < na; j++) if (agg[j].n > agg[i].n) { Agg x = agg[i]; agg[i] = agg[j]; agg[j] = x; }
+    f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "samples %ld, threads %d\n", (long)n, nth);
+    for (t = 0; t < nth && t < 8; t++) {
+        int shown = 0;
+        fprintf(f, "\n== thread %lu: %d samples\n", (unsigned long)th[t].tid, th[t].n);
+        for (i = 0; i < na && shown < 40; i++)
+            if (agg[i].tid == th[t].tid) { fprintf(f, "%6.2f%%  %6d  %s\n", 100.0 * agg[i].n / th[t].n, agg[i].n, agg[i].name); shown++; }
+    }
+    {   DWORD tids[4]; int nt = nth < 4 ? nth : 4;
+        for (t = 0; t < nt; t++) tids[t] = th[t].tid;
+        sampler_dump_chains(f, tids, nt);
+    }
+    fclose(f);
+}
+static void sampler_dump_poll(void)
+{
+    static int on = -1;
+    static const char *path;
+    static DWORD chk;
+    char p[MAX_PATH + 16];
+    DWORD now;
+    if (on < 0) { path = getenv("RECOMP_PROF_DUMP"); on = path && *path; }
+    if (!on) return;
+    if (!s_smp_run) sampler_start();
+    now = GetTickCount();
+    if (now - chk < 250) return;
+    chk = now;
+    snprintf(p, sizeof p, "%s.reset", path);
+    if (DeleteFileA(p)) s_smp_n = 0;
+    snprintf(p, sizeof p, "%s.go", path);
+    if (DeleteFileA(p)) sampler_dump(path);
 }
 
 /* Print the top functions of every thread that has samples in [from, to). */
@@ -3782,6 +3996,8 @@ static void be_flip(void)
     s_sched_di = 0;
 
     if (!init_window_and_device()) return;
+    k_start();                           /* once: shader keys and the background prebuild */
+    sampler_dump_poll();                 /* RECOMP_PROF_DUMP (profiling builds) */
     for (i = 0; i < g.nrt; i++) {
         RenderTarget *r = &g.rt[i];
         if (!r->uses) continue;
@@ -4042,23 +4258,43 @@ static void ab_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t f
     q_commit(r->h.size, 0);
 }
 
+/* In-place GPU vertex blocks (nv2a_gvs_exec.inc): the executor packs a draw's block straight
+ * into the record ab_draw is about to commit, instead of packing it elsewhere for ab_draw to
+ * copy. Only the executor thread reserves and commits, and nothing else is queued between the
+ * reserve and the draw it belongs to; an abandoned reserve is simply reused. */
+static uint8_t *s_q_inplace;
+static size_t s_q_inplace_cap;
+static void *ab_gpuvs_reserve(size_t bytes)
+{
+    size_t hdr = q_al(sizeof(QDraw)), total = hdr + q_al(bytes);
+    uint8_t *r;
+    if (total > Q_BYTES / 4) { s_q_inplace = NULL; return NULL; }
+    r = q_reserve(total);
+    s_q_inplace = r + hdr;
+    s_q_inplace_cap = bytes;
+    return s_q_inplace;
+}
+
 static void ab_draw(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     const Nv2aBatchExt *x = (nv2a_pbx_current)();
     int gpu = x && x->gpu && x->gpu->block;
+    int inplace;
     size_t vb = 0, eb = 0, bb = 0, total;
     QDraw *r;
     uint8_t *p;
 
-    if (!b || !b->count || !b->state) return;
-    if (!gpu && !b->vertices) return;
+    if (!b || !b->count || !b->state) { s_q_inplace = NULL; return; }
+    if (!gpu && !b->vertices) { s_q_inplace = NULL; return; }
+    inplace = gpu && s_q_inplace && x->gpu->block == s_q_inplace && x->gpu->block_bytes <= s_q_inplace_cap;
     if (!gpu) {
         vb = q_al((size_t)b->count * sizeof(Nv2aVertex));
         if (x && x->ext) eb = q_al((size_t)b->count * sizeof(Nv2aVertexExt));
     } else
         bb = q_al(x->gpu->block_bytes);
     total = q_al(sizeof *r) + vb + eb + bb;
-    r = (QDraw *)q_reserve(total);
+    r = inplace ? (QDraw *)(s_q_inplace - q_al(sizeof *r)) : (QDraw *)q_reserve(total);
+    s_q_inplace = NULL;
     p = (uint8_t *)r + q_al(sizeof *r);
     r->h.type = Q_DRAW; r->h.size = (uint32_t)total;
     r->s = *s; r->rs = *b->state; r->count = b->count;
@@ -4078,7 +4314,7 @@ static void ab_draw(const Nv2aSurface *s, const Nv2aBatch *b)
         r->gv.aa_sx = g0->aa_sx; r->gv.aa_sy = g0->aa_sy; r->gv.fog_mode = g0->fog_mode;
         r->gv.fog_px = g0->fog_px; r->gv.fog_py = g0->fog_py; r->gv.block_bytes = g0->block_bytes;
         r->block_bytes = g0->block_bytes;
-        memcpy(p, g0->block, g0->block_bytes);
+        if (!inplace) memcpy(p, g0->block, g0->block_bytes);   /* in place: already there */
     }
     q_commit(total, 0);
 }
@@ -4172,6 +4408,9 @@ static int gfx_thread_start(void)
     if (!q_buf || !q_ev_data || !q_ev_space || !q_ev_done) return 0;
     s_async = 1;
     if (!CreateThread(NULL, 0, gfx_thread_main, NULL, 0, NULL)) { s_async = 0; return 0; }
+    {   extern void *(*nv2a_gpuvs_ring_reserve_hook)(size_t);   /* nv2a_gvs_exec.inc: pack blocks in place */
+        nv2a_gpuvs_ring_reserve_hook = ab_gpuvs_reserve;
+    }
     return 1;
 }
 

@@ -303,15 +303,43 @@ class ProductionBackend:
             resolved.append(self._download_part(part, report, pct_lo, pct_hi))
         return resolved
 
+    def log(self, text):
+        """Appends to <install folder>/data/logs/setup.log (the folder is known once install() has started)."""
+        path = getattr(self, 'log_path', None)
+        if not path:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('a', encoding='utf-8') as stream:
+                stream.write(time.strftime('%Y-%m-%d %H:%M:%S ') + text.rstrip() + '\n')
+        except OSError:
+            pass
+
+    @staticmethod
+    def _tool_output(log):
+        """What a 7-Zip run printed, without its progress lines, last part only."""
+        try:
+            raw = log.read_bytes()[-6000:].decode('utf-8', 'replace')
+        except OSError:
+            return ''
+        lines = [line.strip() for line in re.split(r'[\r\n]+', raw)
+                 if line.strip() and not re.fullmatch(r'\d+%.*', line.strip())]
+        return '\n'.join(lines)[-1400:]
+
     def _extract_one_7z(self, archive, stage, report, temp, label, pct_lo, pct_hi):
         tool = shutil.which('7zz') or shutil.which('7z')
         if not tool:
             raise ValueError('Install 7-Zip to extract the texture pack: sudo dnf install 7zip / sudo apt install 7zip')
         log = Path(temp) / f'7zip-{label}.log'
+        command = [tool, 'x', '-t7z', '-y', '-bsp1', '-o' + str(stage), str(archive)]
+        self.log('extracting: ' + ' '.join(command))
         with log.open('wb') as output:
-            process = subprocess.Popen(
-                [tool, 'x', '-t7z', '-y', '-bsp1', '-o' + str(stage), str(archive)],
-                stdout=output, stderr=subprocess.STDOUT)
+            try:
+                process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
+            except OSError as exc:
+                message = f'Texture extraction failed for {label}: {tool} could not be started ({exc}).'
+                self.log(message)
+                raise ValueError(message + ' Downloaded data was kept.') from exc
             try:
                 while process.poll() is None:
                     if self.cancelled():
@@ -325,7 +353,11 @@ class ProductionBackend:
                                f'Extracting {label} — {pct}%')
                     time.sleep(.15)
                 if process.returncode:
-                    raise ValueError(f'Texture extraction failed for {label}. Downloaded data was kept.')
+                    detail = self._tool_output(log)
+                    message = (f'Texture extraction failed for {label} (7-Zip {tool} exit code {process.returncode}).'
+                               + ('\n\n' + detail if detail else ''))
+                    self.log(message)
+                    raise ValueError(message + '\n\nDownloaded data was kept. The same text is in data/logs/setup.log.')
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -407,6 +439,15 @@ class ProductionBackend:
                 continue
 
     def install(self, destination, textures, shortcut, report, source, *, install_program=True):
+        self.log_path = data_folder(Path(destination).expanduser().resolve()) / 'logs' / 'setup.log'
+        self.log(f'setup {self.version} started: textures={textures} shortcut={shortcut}')
+        try:
+            return self._install(destination, textures, shortcut, report, source, install_program=install_program)
+        except (OSError, ValueError, InterruptedError) as exc:
+            self.log('stopped: ' + str(exc))
+            raise
+
+    def _install(self, destination, textures, shortcut, report, source, *, install_program=True):
         self.stop.clear()
         binary = ROOT / 'player/native/build-linux/nhl_hitz_pro_recomp'
         try:

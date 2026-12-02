@@ -158,7 +158,7 @@ static int row_control(const xbox_key_row *r)
  * poll, and a key missing from it keeps the default in xbox_key_map[]. */
 static uint8_t s_ovr[NHL_KEYMAP_COUNT][2];
 static int     s_ovr_set[NHL_KEYMAP_COUNT];
-static int     s_ovr_loaded;
+static volatile int s_ovr_loaded;
 
 static void keymap_load(void)
 {
@@ -191,10 +191,14 @@ static void keymap_load(void)
 #endif
 }
 
+/* keymap.ini changed (the F1 menu's controls page): read it again at the next poll. */
+void nhl_keymap_reload(void) { s_ovr_loaded = 0; }
+
 void xbox_InputKeyboardBindings(InputBindings *b)
 {
     if (!s_ovr_loaded) {
         s_ovr_loaded = 1;
+        memset(s_ovr_set, 0, sizeof s_ovr_set);
         keymap_load();
     }
     memset(b, 0, sizeof *b);

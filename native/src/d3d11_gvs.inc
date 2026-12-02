@@ -199,6 +199,7 @@ static GvsSpec *gvs_get_u(const Nv2aGpuVs *e, int want_verify)
         sp = &s_gspec[s_ngspec++];
         memset(sp, 0, sizeof *sp);
         sp->hash = e->hash;
+        k_note_vs(e);                    /* shader keys: this PC's list and the log */
         body = (char *)malloc(1u << 20);
         if (body && nv2a_vsh_gen_hlsl(e, body, 1u << 20)
             && (src = gvs_assemble(body, 0, &len)) != NULL) {
@@ -222,6 +223,7 @@ static GvsSpec *gvs_get_u(const Nv2aGpuVs *e, int want_verify)
         sp = &s_gspec[s_ngspec++];
         memset(sp, 0, sizeof *sp);
         sp->hash = e->hash;
+        k_note_vs(e);                    /* shader keys: this PC's list and the log */
         t0 = GetTickCount();
         body = (char *)malloc(1u << 20);
         if (body && nv2a_vsh_gen_hlsl(e, body, 1u << 20)

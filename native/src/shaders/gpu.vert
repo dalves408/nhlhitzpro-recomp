@@ -1,6 +1,8 @@
 #version 430 core
 // Raw vertex input layout is shared with Nv2aGpuVs in nv2a_pbx.h.
 layout(std430,binding=0) readonly buffer Raw { uint rb[]; };
+// The 192 constants: the draw's own block, or an earlier block's when they did not change (gl_gpu_vertex.inc).
+layout(std430,binding=1) readonly buffer Cst { uvec4 cb[]; };
 uniform vec2 surf, gaa;
 uniform float zscale,gfpx,gfpy;
 uniform uint gfogmode,gindexed;
@@ -14,7 +16,7 @@ uint ld8(uint a){return (rb[a>>2]>>((a&3u)*8u))&255u;}
 uint ld16(uint a){return ld8(a)|(ld8(a+1u)<<8);}
 uint ld32(uint a){if((a&3u)==0u)return rb[a>>2];return ld16(a)|(ld16(a+2u)<<16);}
 uvec4 load4(uint a){return uvec4(ld32(a),ld32(a+4u),ld32(a+8u),ld32(a+12u));}
-vec4 K(uint i){return uintBitsToFloat(load4(i*16u));}
+vec4 K(uint i){return uintBitsToFloat(cb[i]);}
 vec4 K(int i){return K(uint(i));}
 vec4 KR(int i,int a0){int ci=i+a0;if(ci<0||ci>=192)ci=0;return K(ci);}
 vec4 fetch(uint i,uint vi){

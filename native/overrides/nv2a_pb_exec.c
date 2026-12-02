@@ -3866,8 +3866,10 @@ static void draw_primitive(void)
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
     s_gpu.draws++;
+#ifndef NHL_RELEASE   /* a line per 200 draws: ~1000 log writes a second in a match */
     if ((s_gpu.draws % 200) == 0)
         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
+#endif
     s_gpu.verts += s_gpu.idx_count;
 
     /* How many batches carry coordinates at all, and what range they span.
@@ -4107,7 +4109,9 @@ static void draw_inline_array(void)
         off += (bytes + 3u) & ~3u;
     }
     vsize = off;
-    if (getenv("RECOMP_ATTRLOG")) {
+    static int attrlog = -1;
+    if (attrlog < 0) attrlog = getenv("RECOMP_ATTRLOG") != NULL;   /* uncached, this was in every inline draw */
+    if (attrlog) {
         static int nn;
         if (nn++ < 40 && (s_gpu.flips % 100) == 0) {
             fprintf(stderr, "[ATTRLOG] inline_array flip %u vsize %u inline_dwords %u saved strides/types/sizes:", s_gpu.flips, vsize, s_gpu.inline_count);
@@ -4450,6 +4454,31 @@ static void flip_hold_report(void)
     h->holds = h->timeouts = h->clock_stops = h->nonop = 0;
     h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
     h->held_ns = 0;
+}
+
+/* A run of TRANSFORM_CONSTANT words (0x0B80-0x0BFC, subchannel 0) from the push-buffer walk,
+ * done as one block: the register file gets the same values nv2a_pb_exec_method would store
+ * and the constants the same writes (nv2a_vsh_constant_words). Games upload matrices this way
+ * for every object; one word at a time went through the whole method dispatch. Returns the
+ * words taken (0: let the caller use the word path, e.g. while a frame trace or the verbose
+ * log is on, or before the first method has initialised the state). */
+extern void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n);
+uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t n, int noninc)
+{
+    static int verbose = -1;
+    uint32_t k;
+    if (verbose < 0)
+        verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+    if (verbose || s_ftrace == 2 || !n || method < 0x0B80 || method >= 0x0C00)
+        return 0;
+    if (!noninc && method + 4u * n > 0x0C00u)
+        n = (0x0C00u - method) / 4u;
+    if (noninc)
+        s_reg[(method & 0x1FFCu) / 4] = words[n - 1];
+    else
+        for (k = 0; k < n; k++) s_reg[((method + 4u * k) & 0x1FFCu) / 4] = words[k];
+    nv2a_vsh_constant_words(words, n);
+    return n;
 }
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)

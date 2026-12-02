@@ -1,38 +1,206 @@
-/* JOJO item 6: RECOMP_GL_SHADER_PREWARM=<file>. Records every GPU vertex program and
- * specialized combiner program the game builds, and on the next launch compiles them
- * all during init (before the menus) so match entry does not stall on compiles.
- * Off when unset. The file is plain text and safe to delete. */
+/* Shader prebuild and shader keys (GL back end).
+ *
+ * A "shader key" is everything needed to build one shader without playing to it:
+ *   V <fixed> <hash> <nslots> <input_mask> <program words...>   a GPU vertex program
+ *   Q <vref> <36 combiner words>                                a combiner program,
+ *       vref = c (the CPU-vertex path's shader) or <fixed>/<hash hex>/<nslots> (a V line)
+ * Keys are only register-combiner and vertex-program state the game set: no paths,
+ * names or hardware details.
+ *
+ * Two lists are read at start-up:
+ *   shader_keys.txt   the starter list shipped with the game, next to the shaders
+ *                     (native/installer/shader_keys.txt, grown by scripts/merge_shader_keys.py)
+ *   RECOMP_GL_SHADER_PREWARM   this PC's own list (data/cache/hitz_prewarm.txt): every
+ *                     key the game builds here is appended to it as it is built.
+ * Every key of this PC that the starter list does not have is written into the log at
+ * start-up as "[SHADER-KEY] HZK1 <key>", and a key built for the first time during play is
+ * logged the same way at once. Logs sent with reports therefore carry the player's whole
+ * collection, and merge_shader_keys.py folds them into the next release's list.
+ *
+ * Building: all listed keys are queued (vertex programs first) and built in the background
+ * while the game runs, a few at a time on the driver's compiler threads
+ * (KHR/ARB_parallel_shader_compile), so the game's own first shaders never wait behind a
+ * long queue. sk_poll() runs every flip: it collects finished builds without waiting and
+ * starts the next ones. A shader the game needs before its turn is built there and then,
+ * as before. On drivers without parallel compile the queue is built a few per flip.
+ *
+ * Older per-PC files (JOJO item 6) used "P <index>" lines that point at V lines by
+ * position; they are converted and the file is rewritten in the format above. */
 static FILE *prewarm_out;static int prewarm_replaying;
-static int prewarm_vs_index(GLuint vs){if(vs==vertex_shader)return -1;
-    for(unsigned i=0;i<vertex_program_count;i++)if(vertex_programs[i].shader==vs)return (int)i;return -2;}
+#define SK_LINE_MAX 8192
+#define SK_LOG_MAX 3000
+#define SK_IN_FLIGHT 4
+static uint64_t *sk_known;static unsigned sk_known_cap,sk_known_n;   /* starter-list key hashes (open addressing) */
+static unsigned sk_logged,sk_extra;
+static uint64_t sk_hash(const char *s){uint64_t h=1469598103934665603ull;for(;*s&&*s!='\n'&&*s!='\r';s++)h=(h^(unsigned char)*s)*1099511628211ull;return h?h:1;}
+static int sk_set_has(uint64_t *set,unsigned cap,uint64_t h){if(!cap)return 0;for(unsigned i=(unsigned)h&(cap-1);set[i];i=(i+1)&(cap-1))if(set[i]==h)return 1;return 0;}
+static int sk_set_add(uint64_t **set,unsigned *cap,unsigned *n,uint64_t h){   /* 1 if newly added */
+    if(sk_set_has(*set,*cap,h))return 0;
+    if((*n+1)*2>*cap){unsigned c=*cap?*cap*2:4096;uint64_t *m=calloc(c,sizeof *m);if(!m)return 0;
+        for(unsigned i=0;i<*cap;i++)if((*set)[i]){unsigned j=(unsigned)(*set)[i]&(c-1);while(m[j])j=(j+1)&(c-1);m[j]=(*set)[i];}
+        free(*set);*set=m;*cap=c;}
+    unsigned j=(unsigned)h&(*cap-1);while((*set)[j])j=(j+1)&(*cap-1);(*set)[j]=h;(*n)++;return 1;
+}
+static int sk_line_vs(const Nv2aGpuVs *e,char *out,size_t cap){
+    int n=snprintf(out,cap,"V %u %u %u %u",e->fixed_function,e->hash,e->nslots,e->input_mask);
+    for(uint32_t i=0;i<e->nslots&&n>0&&(size_t)n<cap;i++)for(int j=0;j<4;j++)n+=snprintf(out+n,cap-(size_t)n," %x",e->prog[i][j]);
+    return n>0&&(size_t)n<cap;
+}
+static int sk_line_prog(const uint32_t *key,GLuint vs,char *out,size_t cap){
+    int n;
+    if(vs==vertex_shader)n=snprintf(out,cap,"Q c");
+    else{const GlVertexProgram *v=NULL;for(unsigned i=0;i<vertex_program_count;i++)if(vertex_programs[i].shader==vs){v=&vertex_programs[i];break;}
+        if(!v)return 0;n=snprintf(out,cap,"Q %u/%x/%u",v->fixed,v->fixed?0u:v->hash,v->fixed?0u:v->nslots);}
+    for(int i=0;i<36&&n>0&&(size_t)n<cap;i++)n+=snprintf(out+n,cap-(size_t)n," %x",key[i]);
+    return n>0&&(size_t)n<cap;
+}
+/* A key this PC built: into its own list, and into the log if the starter list lacks it. */
+static void sk_record(const char *line){
+    if(prewarm_out){fputs(line,prewarm_out);fputc('\n',prewarm_out);fflush(prewarm_out);}
+    if(!sk_set_has(sk_known,sk_known_cap,sk_hash(line))){sk_extra++;if(sk_logged<SK_LOG_MAX){fprintf(stderr,"[SHADER-KEY] HZK1 %s\n",line);sk_logged++;}}
+}
 static void prewarm_note_vs(const Nv2aGpuVs *e){
-    if(!prewarm_out||prewarm_replaying)return;
-    fprintf(prewarm_out,"V %u %u %u %u",e->fixed_function,e->hash,e->nslots,e->input_mask);
-    for(uint32_t i=0;i<e->nslots;i++)for(int j=0;j<4;j++)fprintf(prewarm_out," %x",e->prog[i][j]);
-    fputc('\n',prewarm_out);fflush(prewarm_out);}
+    static char line[SK_LINE_MAX];
+    if(prewarm_replaying||!sk_line_vs(e,line,sizeof line))return;sk_record(line);}
 static void prewarm_note_program(const uint32_t *key,GLuint vs){
-    if(!prewarm_out||prewarm_replaying)return;int vi=prewarm_vs_index(vs);if(vi<-1)return;
-    fprintf(prewarm_out,"P %d",vi);for(int i=0;i<36;i++)fprintf(prewarm_out," %x",key[i]);
-    fputc('\n',prewarm_out);fflush(prewarm_out);}
+    char line[512];
+    if(prewarm_replaying||!sk_line_prog(key,vs,line,sizeof line))return;sk_record(line);}
+
+/* ---- the key lists, as text ------------------------------------------------------- */
+typedef struct { char **line; unsigned n, cap; } SkLines;
+static void sk_push(SkLines *k,const char *s){
+    if(k->n==k->cap){unsigned c=k->cap?k->cap*2:256;char **m=realloc(k->line,c*sizeof *m);if(!m)return;k->line=m;k->cap=c;}
+    char *d=strdup(s);if(d)k->line[k->n++]=d;}
+static void sk_free(SkLines *k){for(unsigned i=0;i<k->n;i++)free(k->line[i]);free(k->line);k->line=NULL;k->n=k->cap=0;}
+/* One line of a list, normalised to single spaces; old "P <index>" lines are converted to Q
+ * with the vref of that file's <index>th V line. Returns 'V', 'Q' or 0. */
+static int sk_parse_line(char *s,char *out,size_t cap,SkLines *vrefs){
+    char *tok[1200];int nt=0;
+    for(char *p=strtok(s," \t\r");p&&nt<1200;p=strtok(NULL," \t\r"))tok[nt++]=p;
+    if(nt<1)return 0;
+    size_t n=0;
+    if(!strcmp(tok[0],"V")&&nt>=5){
+        unsigned fixed=(unsigned)strtoul(tok[1],NULL,10),nslots=(unsigned)strtoul(tok[3],NULL,10);
+        if(nslots>NV2A_VSH_SLOTS_MAX||nt!=5+4*(int)nslots)return 0;
+        for(int i=0;i<nt&&n<cap;i++)n+=(size_t)snprintf(out+n,cap-n,"%s%s",i?" ":"",tok[i]);
+        if(vrefs){char ref[64];snprintf(ref,sizeof ref,"%u/%x/%u",fixed,fixed?0u:(unsigned)strtoul(tok[2],NULL,10),fixed?0u:nslots);sk_push(vrefs,ref);}
+        return n<cap?'V':0;
+    }
+    if((!strcmp(tok[0],"Q")||!strcmp(tok[0],"P"))&&nt==38){
+        const char *ref=tok[1];
+        if(tok[0][0]=='P'){long vi=strtol(tok[1],NULL,10);ref=vi<0?"c":(vrefs&&vi<(long)vrefs->n?vrefs->line[vi]:NULL);if(!ref)return 0;}
+        n=(size_t)snprintf(out,cap,"Q %s",ref);
+        for(int i=2;i<nt&&n<cap;i++)n+=(size_t)snprintf(out+n,cap-n," %s",tok[i]);
+        return n<cap?'Q':0;
+    }
+    return 0;
+}
+/* Splits a list into its V and Q keys; `starter` also fills the known set. */
+static void sk_read_list(char *text,int starter,SkLines *vq,SkLines *qq){
+    static char line[SK_LINE_MAX];SkLines vrefs={0};
+    for(char *s=text;s&&*s;){
+        char *eol=strchr(s,'\n');if(eol)*eol=0;
+        int kind=sk_parse_line(s,line,sizeof line,&vrefs);
+        if(kind){if(starter)sk_set_add(&sk_known,&sk_known_cap,&sk_known_n,sk_hash(line));sk_push(kind=='V'?vq:qq,line);}
+        s=eol?eol+1:NULL;
+    }
+    sk_free(&vrefs);
+}
+static char *sk_read_file(const char *path){
+    FILE *f=fopen(path,"rb");if(!f)return NULL;
+    fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);
+    char *t=n>=0?malloc((size_t)n+1):NULL;
+    if(t&&fread(t,1,(size_t)n,f)!=(size_t)n){free(t);t=NULL;}
+    if(t)t[n]=0;fclose(f);return t;
+}
+
+/* ---- building ------------------------------------------------------------------- */
+static SkLines sk_queue;static unsigned sk_next,sk_built_v,sk_built_q;
+static int sk_parallel;static Uint64 sk_started;static int sk_done_logged;
+/* Starts the build of one key (sk_defer: no waiting for the result). */
+static void sk_apply(char *line){
+    static Nv2aGpuVs e;char *p,*q;
+    if(line[0]=='V'){
+        memset(&e,0,sizeof e);p=line+1;
+        e.fixed_function=(uint32_t)strtoul(p,&q,10);p=q;e.hash=(uint32_t)strtoul(p,&q,10);p=q;
+        e.nslots=(uint32_t)strtoul(p,&q,10);p=q;e.input_mask=(uint32_t)strtoul(p,&q,10);p=q;
+        if(e.nslots>NV2A_VSH_SLOTS_MAX)return;
+        for(uint32_t i=0;i<e.nslots;i++)for(int j=0;j<4;j++){e.prog[i][j]=(uint32_t)strtoul(p,&q,16);if(q==p)return;p=q;}
+        unsigned before=vertex_program_count;gpu_vertex_shader(&e);if(vertex_program_count>before)sk_built_v++;
+        return;
+    }
+    GLuint vs=0;p=line+2;
+    if(*p=='c'){vs=vertex_shader;p++;}
+    else{unsigned fx=(unsigned)strtoul(p,&q,10);if(*q!='/')return;p=q+1;uint32_t h=(uint32_t)strtoul(p,&q,16);if(*q!='/')return;p=q+1;unsigned ns=(unsigned)strtoul(p,&q,10);p=q;
+        for(unsigned i=0;i<vertex_program_count;i++){const GlVertexProgram *v=&vertex_programs[i];
+            if(v->fixed==fx&&(fx||(v->hash==h&&v->nslots==ns))){vs=v->shader;break;}}}
+    if(!vs)return;
+    uint32_t k[36];for(int i=0;i<36;i++){k[i]=(uint32_t)strtoul(p,&q,16);if(q==p)return;p=q;}
+    Nv2aCombiner rc;memset(&rc,0,sizeof(rc));rc.control=k[0];rc.stage_program=k[1];rc.final0=k[2];rc.final1=k[3];
+    for(int i=0;i<8;i++){rc.color_icw[i]=k[4+4*i];rc.alpha_icw[i]=k[5+4*i];rc.color_ocw[i]=k[6+4*i];rc.alpha_ocw[i]=k[7+4*i];}
+    const ShaderProgram *keep=active_program;
+    unsigned before=program_count;select_program(&rc,vs);if(program_count>before)sk_built_q++;
+    active_program=(ShaderProgram *)keep;
+}
+/* Builds started by sk_apply finish on the driver's threads; a shader the game needs before
+ * then is waited for on its own (vertex_program_finish, program_finish via select_program). */
+void vertex_program_finish(GlVertexProgram *v){
+    GLint ok=1;v->pending=0;if(!v->shader)return;
+    glGetShaderiv(v->shader,GL_COMPILE_STATUS,&ok);
+    if(!ok){char log[8192];glGetShaderInfoLog(v->shader,sizeof(log),NULL,log);
+        fprintf(stderr,"[GL-GPUVS] prebuilt vertex program %u failed, CPU fallback: %s\n",(unsigned)(v-vertex_programs),log);v->shader=0;}
+}
+static void sk_poll(void){
+    if(sk_done_logged)return;
+    unsigned pending=0;
+    for(unsigned i=0;i<vertex_program_count;i++){GlVertexProgram *v=&vertex_programs[i];if(!v->pending)continue;
+        GLint done=1;if(sk_parallel)glGetShaderiv(v->shader,GL_COMPLETION_STATUS_KHR,&done);
+        if(done)vertex_program_finish(v);else pending++;}
+    for(unsigned i=0;i<program_count;i++){ShaderProgram *p=&programs[i];if(!p->pending)continue;
+        GLint done=1;if(sk_parallel)glGetProgramiv(p->id,GL_COMPLETION_STATUS_KHR,&done);
+        if(done){GLuint keep=program;program_finish(p);if(keep!=program){program=keep;glUseProgram(keep);}}else pending++;}
+    /* Top up: a few builds in flight (with parallel compile), or a couple per flip (without). */
+    unsigned start=sk_parallel?(pending<SK_IN_FLIGHT?SK_IN_FLIGHT-pending:0):2;
+    if(start&&sk_next<sk_queue.n){
+        prewarm_replaying=1;sk_defer=sk_parallel;
+        while(start--&&sk_next<sk_queue.n)sk_apply(sk_queue.line[sk_next++]);
+        sk_defer=0;prewarm_replaying=0;
+        if(!sk_parallel)for(unsigned i=0;i<program_count;i++)program_finish(&programs[i]);
+        pending=1;
+    }
+    if(!pending&&sk_next>=sk_queue.n){
+        sk_done_logged=1;
+        fprintf(stderr,"[GL] shader prebuild: %u vertex + %u combiner programs built, done %.1f s after start-up\n",
+            sk_built_v,sk_built_q,(SDL_GetPerformanceCounter()-sk_started)/(double)SDL_GetPerformanceFrequency());
+        sk_free(&sk_queue);
+    }
+}
 static void prewarm_load(void){
-    const char *path=getenv("RECOMP_GL_SHADER_PREWARM");if(!path||!*path)return;
-    FILE *f=fopen(path,"r");unsigned nv=0,np=0;Uint64 t=SDL_GetPerformanceCounter();
-    GLuint vmap[64];unsigned vcount=0;
-    if(f){char tag[2];prewarm_replaying=1;static Nv2aGpuVs e;
-        while(fscanf(f," %1s",tag)==1){
-            if(tag[0]=='V'){memset(&e,0,sizeof(e));if(fscanf(f,"%u %u %u %u",&e.fixed_function,&e.hash,&e.nslots,&e.input_mask)!=4||e.nslots>NV2A_VSH_SLOTS_MAX)break;
-                for(uint32_t i=0;i<e.nslots;i++)for(int j=0;j<4;j++)if(fscanf(f,"%x",&e.prog[i][j])!=1)goto done;
-                GLuint vs=gpu_vertex_shader(&e);if(vcount<64)vmap[vcount++]=vs;nv++;}
-            else if(tag[0]=='P'){int vi;uint32_t k[36];if(fscanf(f,"%d",&vi)!=1)break;
-                for(int i=0;i<36;i++)if(fscanf(f,"%x",&k[i])!=1)goto done;
-                GLuint vs=vi<0?vertex_shader:(unsigned)vi<vcount?vmap[vi]:0;if(!vs)continue;
-                Nv2aCombiner rc;memset(&rc,0,sizeof(rc));rc.control=k[0];rc.stage_program=k[1];rc.final0=k[2];rc.final1=k[3];
-                for(int i=0;i<8;i++){rc.color_icw[i]=k[4+4*i];rc.alpha_icw[i]=k[5+4*i];rc.color_ocw[i]=k[6+4*i];rc.alpha_ocw[i]=k[7+4*i];}
-                unsigned before=program_count;select_program(&rc,vs);if(program_count>before)np++;}
-            else break;}
-done:   fclose(f);prewarm_replaying=0;glFinish();
-        active_program=&programs[0];program=programs[0].id;glUseProgram(program);}
-    /* Rewrite the file: replayed entries first (same order), new ones appended. */
-    prewarm_out=fopen(path,"a");
-    fprintf(stderr,"[GL] shader prewarm: %u vertex + %u combiner programs in %.0f ms (%s)\n",nv,np,
-        (SDL_GetPerformanceCounter()-t)*1000.0/SDL_GetPerformanceFrequency(),path);}
+    const char *path=getenv("RECOMP_GL_SHADER_PREWARM");
+    sk_started=SDL_GetPerformanceCounter();
+    if(epoxy_has_gl_extension("GL_KHR_parallel_shader_compile")){glMaxShaderCompilerThreadsKHR(0xFFFFFFFFu);sk_parallel=1;}
+    else if(epoxy_has_gl_extension("GL_ARB_parallel_shader_compile")){glMaxShaderCompilerThreadsARB(0xFFFFFFFFu);sk_parallel=1;}
+    SkLines sv={0},sq={0},mv={0},mq={0};
+    char *starter=read_shader_file("shader_keys.txt");
+    if(starter){sk_read_list(starter,1,&sv,&sq);free(starter);}
+    if(path&&*path){char *text=sk_read_file(path);if(text){sk_read_list(text,0,&mv,&mq);free(text);}}
+    /* Queue: vertex programs before the combiner programs that use them; duplicates dropped. */
+    uint64_t *seen=NULL;unsigned seen_cap=0,seen_n=0;
+    SkLines *order[4]={&sv,&mv,&sq,&mq};
+    for(int l=0;l<4;l++)for(unsigned i=0;i<order[l]->n;i++)
+        if(sk_set_add(&seen,&seen_cap,&seen_n,sk_hash(order[l]->line[i])))sk_push(&sk_queue,order[l]->line[i]);
+    free(seen);
+    fprintf(stderr,"[GL] shader prebuild: %u keys from shader_keys.txt, %u from this PC, %u to build in the background%s\n",
+        sk_known_n,mv.n+mq.n,sk_queue.n,sk_parallel?" (driver compiler threads)":"");
+    /* This PC's list, rewritten in the current format (duplicates dropped); what the starter list lacks goes to the log. */
+    if(path&&*path&&(prewarm_out=fopen(path,"w"))!=NULL){
+        seen=NULL;seen_cap=seen_n=0;SkLines *mine[2]={&mv,&mq};
+        for(int l=0;l<2;l++)for(unsigned i=0;i<mine[l]->n;i++)
+            if(sk_set_add(&seen,&seen_cap,&seen_n,sk_hash(mine[l]->line[i])))sk_record(mine[l]->line[i]);
+        free(seen);
+    }
+    fprintf(stderr,"[SHADER-KEYS] %u shader%s built on this PC that shader_keys.txt does not have (%u in this log)\n",
+        sk_extra,sk_extra==1?"":"s",sk_logged);
+    sk_free(&sv);sk_free(&sq);sk_free(&mv);sk_free(&mq);
+    sk_poll();
+}

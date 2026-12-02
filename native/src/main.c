@@ -208,7 +208,11 @@ static void release_init(void)
     release_log_open();
     /* The RECOMP_* diagnostic and tuning switches are a developer interface:
      * drop whatever the environment carries and let the defaults below apply. */
+#ifndef NHL_PERF_ENV   /* perf/profiling builds keep the switches (never shipped) */
     env = GetEnvironmentStringsA();
+#else
+    env = NULL;           /* keep every RECOMP_* switch */
+#endif
 #endif
     if (env) {
         for (p = env; *p; p += strlen(p) + 1) {
@@ -558,9 +562,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     /* Step 1: Load XBE */
     if (!load_xbe(YOUR_GAME_XBE_PATH, &xbe_data, &xbe_size)) {
-        MessageBoxA(NULL, "Failed to load default.xbe.\n"
-                    "Run scripts/run.ps1 from the project; data is in game_files.",
-                    "Recomp", MB_ICONERROR);
+        MessageBoxA(NULL, "The game files were not found (game_files\\default.xbe).\n\n"
+                    "Run NHL Hitz Pro Setup and pick your NHL Hitz Pro (USA) disc image or folder, "
+                    "or import it with RecompLauncher.",
+                    "NHL Hitz Pro", MB_ICONERROR);
         return 1;
     }
     printf("XBE loaded: %zu bytes\n", xbe_size);
@@ -755,6 +760,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *
      * Optional by design: if the allocation fails the search still works,
      * so a failure is worth one line and not a fatal error. */
+    extern int recomp_dispatch_init(void);   /* gen/recomp_dispatch.c */
     if (!recomp_dispatch_init())
         fprintf(stderr, "[BOOT] flat dispatch unavailable; "
                         "indirect calls will use the binary search\n");

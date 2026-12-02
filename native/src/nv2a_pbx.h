@@ -56,6 +56,10 @@ typedef struct {
     uint32_t verify;                        /* RECOMP_GPUVS_VERIFY: read the outputs back */
     float   *verify_out;                    /* min(nidx, 4096) x 29 floats, or NULL */
     uint32_t *verify_count;                 /* points actually read back; 0 if draw/readback was skipped */
+    /* Linux GL: a program draw whose constants equal the last uploaded ones (same generation, same upload
+     * chunk) leaves offset 0 of its block unwritten and reuses them (const_shared). */
+    uint32_t const_gen, const_shared;
+    const float *const_src;                 /* the 192 float4 constants, for a block that has to get its own */
 } Nv2aGpuVs;
 
 /* 1 if the back end can draw program e on the GPU right now (compiles its shader). */

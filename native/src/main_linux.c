@@ -111,6 +111,9 @@ int main(int argc, char **argv)
     default_env("RECOMP_VBLANK","paced"); default_env("RECOMP_GFX_THREAD","0");
     default_env("RECOMP_D3D11_RC","1");
     default_env("RECOMP_GPU_FFP","1"); default_env("RECOMP_D3D11_GPUVS","1");
+    /* NVIDIA: the driver's own work runs on its worker thread, so the render thread (which also reads the
+     * GPU commands) spends ~15-20% less per draw (Origin GTX 980M, 2026-12). Other drivers ignore it; =0 turns it off. */
+    default_env("__GL_THREADED_OPTIMIZATIONS","1");
     default_env("RECOMP_TEXDEC_FAST","1"); default_env("RECOMP_PB_BULK","1");
     default_env("RECOMP_NV_BLIT","1"); default_env("RECOMP_INLINE_SHORTFIX","1");
     default_env("RECOMP_INLINE_FFP","1"); default_env("RECOMP_FLIP_PACING","0");

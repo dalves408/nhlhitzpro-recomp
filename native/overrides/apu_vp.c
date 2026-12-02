@@ -55,7 +55,9 @@ static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
                            v * MCPX_HW_NOTIFIER_COUNT + notifier);
     notify_offset += 15;
 
-    if (getenv("RECOMP_APU_PIO_TRACE"))
+    static int pio_trace = -1;
+    if (pio_trace < 0) pio_trace = getenv("RECOMP_APU_PIO_TRACE") != NULL;
+    if (pio_trace)
         fprintf(stderr, "[PIO] notify v=%u n=%d st=%d\n", (unsigned)v, notifier, status);
     stb_phys(address_space_memory, notify_offset, (uint8_t)status);
     stb_phys(address_space_memory, notify_offset - 1, 1);

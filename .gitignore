@@ -26,3 +26,6 @@ scripts/xemu_ramdump*
 *.qcow2
 *.bin
 shadercache/
+
+# shader starter list: grown from players logs (scripts/merge_shader_keys.py), shipped in Setup and AppImage, not committed
+native/installer/shader_keys.txt

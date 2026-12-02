@@ -200,6 +200,14 @@ def package_appimage(root, output, version, tool, runtime, project, args):
         raise SystemExit('pass --sevenzip (the 7zz binary)')
     shutil.copy2(args.sevenzip, root / 'bin/7zz')
     (root / 'bin/7zz').chmod(0o755)
+    # Ubuntu's /usr/lib/7zip/7z is a launcher: it loads every format from the 7z.so beside it, and without that it
+    # opens no .7z at all ("Unsupported archive type", exit code 2). The real 7zz from 7-zip.org has no such file.
+    codec = args.sevenzip.parent / '7z.so'
+    if codec.is_file():
+        shutil.copy2(codec, root / 'bin/7z.so')
+    listing = subprocess.run([str(root / 'bin/7zz'), 'i'], capture_output=True, text=True).stdout
+    if not re.search(r'\b7z\b', listing) or 'LZMA2' not in listing:
+        raise SystemExit('the bundled 7zz cannot read .7z archives (no 7z.so beside it?):\n' + listing[-800:])
     app_run = root / 'AppRun'
     app_run.write_text('''#!/bin/sh
 set -eu
@@ -267,8 +275,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='hitz-linux-package-') as temp:
         root = Path(temp) / 'AppDir'
         root.mkdir(mode=0o755)
-        for name in ('installer.py', 'disc.py'):
+        for name in ('installer.py', 'disc.py', 'side.png'):
             shutil.copyfile(project / 'native/installer/linux-demo' / name, root / name)
+        shutil.copyfile(project / 'linux/nhl_ui_tk.py', root / 'nhl_ui_tk.py')
         shutil.copyfile(project / 'native/installer/linux/production.py', root / 'production.py')
         shutil.copyfile(project / 'native/installer/linux/menu_shortcuts.py', root / 'menu_shortcuts.py')
         icon = project / 'native/resources/nhl_hitz_pro.png'
@@ -359,7 +368,15 @@ else: gui(b)
         metadata['generated_sources_sha256'] = generated_hash.hexdigest()
         (root / 'release.json').write_text(json.dumps(metadata, indent=2))
         shutil.copytree(source / 'native/src/shaders', player / 'native/src/shaders')
-        shutil.copyfile(project / 'linux/nhl_config.py', player / 'nhl_config.py')
+        # Shader starter list (scripts/merge_shader_keys.py; not committed): built in the background at start-up.
+        keys = project / 'native/installer/shader_keys.txt'
+        if keys.is_file():
+            shutil.copyfile(keys, player / 'native/src/shaders/shader_keys.txt')
+            print(f'shader starter list: {sum(1 for l in keys.read_text().splitlines() if l[:2] in ("V ", "Q "))} keys')
+        else:
+            print('shader starter list: none (native/installer/shader_keys.txt missing)')
+        for name in ('nhl_config.py', 'nhl_ui_tk.py'):
+            shutil.copyfile(project / 'linux' / name, player / name)
         shutil.copyfile(icon, player / 'icon.png')
         shutil.copyfile(icon, binary.parent / 'icon.png')  # window icon beside ELF
         shutil.copyfile(project / 'native/installer/linux/menu_shortcuts.py', player / 'menu_shortcuts.py')

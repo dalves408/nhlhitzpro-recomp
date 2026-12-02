@@ -276,11 +276,27 @@ void nv2a_pb_resync(uint32_t get_phys)
 
 /* Feed the parameters of the method in progress to the survey and the
  * executor, up to PUT. */
+extern uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t n, int noninc);
 static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
 {
     while (s_pend_left && s_get < PB_RAM_BYTES && s_get != put) {
         uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
         uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
+
+        /* Transform constants: the contiguous run in one call (nv2a_pb_exec_constants). */
+        if (s_exec_enabled && !s_scan_enabled && s_pend_subch == 0 && m >= 0x0B80 && m < 0x0C00) {
+            uint32_t n = s_pend_left, avail = (PB_RAM_BYTES - s_get) / 4, took;
+            if (put > s_get && avail > (put - s_get) / 4) avail = (put - s_get) / 4;
+            if (n > avail) n = avail;
+            took = n > 1 ? nv2a_pb_exec_constants(m, (const uint32_t *)(mem + (0x80000000u | s_get)), n, s_pend_noninc) : 0;
+            if (took) {
+                s_get = (s_get + took * 4) & PB_PHYS_MASK;
+                s_pend_i += took;
+                s_pend_left -= took;
+                *words += took;
+                continue;
+            }
+        }
 
         if (s_scan_enabled) note(s_pend_subch, m);
         /* Same walk, two consumers: the survey counts, the executor
@@ -334,8 +350,14 @@ void nv2a_pb_scan(uint32_t put_phys)
         at = s_get;
 
         /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
-        if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
-            xbox_Nv2aAckBusyBits();
+        {   static uint32_t ack_mask = 0xFFFFFFFFu;
+            if (ack_mask == 0xFFFFFFFFu) {   /* every 16 commands (RECOMP_PB_ACK_MASK=mask): at 256 the title spun ~12% of its thread in KickOff waiting for the PFB flush ack */
+                const char *e = getenv("RECOMP_PB_ACK_MASK");
+                ack_mask = e && *e ? (uint32_t)strtoul(e, NULL, 0) : 0x0Fu;
+            }
+            if (s_exec_enabled && (++s_ack_tick & ack_mask) == 0)
+                xbox_Nv2aAckBusyBits();
+        }
 
         if (s_get >= PB_RAM_BYTES) {
             s_get = put, s_pend_left = 0;

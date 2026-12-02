@@ -118,13 +118,22 @@ typedef struct { uint32_t va,w,h,format; GLuint fbo,color,depth,attached_depth; 
  * [display] msaa (1 off, 2, 4, 8) or RECOMP_GL_MSAA; off by default. */
 static int msaa=1,msaa_want=1;
 typedef struct { Nv2aTexture key; uint64_t hash; GLuint id; uint64_t used;
-    unsigned char *snapshot;size_t snapshot_size;int valid,pack_index;uint64_t watch_epoch; } Texture;
+    unsigned char *snapshot;size_t snapshot_size;int valid,pack_index;uint64_t watch_epoch;uint64_t memo_gen; } Texture;
+/* Texture memo: a texture verified unchanged stays trusted until the title can have
+ * queued new commands (g_nv2a_walk_gen, nv2a_pb_scan.c) or the back end itself wrote
+ * a surface (clear, blit). RECOMP_GL_TEXTURE_MEMO=0 checks every use as before. */
+extern volatile uint32_t g_nv2a_walk_gen __attribute__((weak));
+static uint32_t memo_local_gen=1;
+static uint64_t memo_hits;
+static int memo_on(void){static int on=-1;if(on<0){const char *v=getenv("RECOMP_GL_TEXTURE_MEMO");on=!(v&&v[0]=='0')&&&g_nv2a_walk_gen!=NULL;
+    fprintf(stderr,"[GL] texture memo: %s\n",on?"on":"off");}return on;}
+static uint64_t memo_gen_now(void){return ((uint64_t)(&g_nv2a_walk_gen?g_nv2a_walk_gen:0)<<32)|memo_local_gen;}
 typedef struct { float p[4],color[4],d1[4],tc[4][4],fog; } Vertex;
 static SDL_Window *window;
 static SDL_GLContext context;
 static GLuint program,vao,gpu_vao,vbo,white;
 static const char *const uniform_names[]={"surf","zscale","atest","afunc","aref","use_rc","hdr","hdr2","fogc","stg","uvs","tx0","tx1","tx2","tx3","gaa","gfogmode","gfpx","gfpy","gindexed"};
-typedef struct {GLuint id,vs;int generic;uint32_t key[36];GLint locations[20];
+typedef struct {GLuint id,vs;int generic,pending;uint32_t key[36];GLint locations[20];
     uint8_t uniform_valid[20];uint32_t uniform_words[20][64];} ShaderProgram;
 static ShaderProgram programs[512],*active_program;
 static unsigned program_count;
@@ -207,8 +216,10 @@ static void uniform4uiv(unsigned n,unsigned count,const uint32_t *v){GLint l=uni
 
 static GLuint shader(GLenum kind,const char *src)
 {
-    GLuint id=glCreateShader(kind); GLint ok;
-    glShaderSource(id,1,&src,NULL); glCompileShader(id); glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
+    extern int sk_defer;GLuint id=glCreateShader(kind); GLint ok;
+    glShaderSource(id,1,&src,NULL); glCompileShader(id);
+    if(sk_defer)return id;   /* shader prebuild: status is read after every compile has started */
+    glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
     if (!ok) { char log[8192]; glGetShaderInfoLog(id,sizeof(log),NULL,log); fprintf(stderr,"[GL-SHADER] %s\n",log); exit(1); }
     return id;
 }
@@ -234,7 +245,9 @@ static ShaderProgram *make_program(const char *source,GLuint vs)
     GLuint fs=shader(GL_FRAGMENT_SHADER,source);p->id=glCreateProgram();p->vs=vs;p->generic=1;
     glAttachShader(p->id,vs);glAttachShader(p->id,fs);
     if(vs!=vertex_shader){const char *varyings[]={"raw_position","v_color","v_d1","v_tc","v_fog"};glTransformFeedbackVaryings(p->id,5,varyings,GL_INTERLEAVED_ATTRIBS);}
-    glLinkProgram(p->id);GLint ok;glGetProgramiv(p->id,GL_LINK_STATUS,&ok);
+    glLinkProgram(p->id);
+    {extern int sk_defer;if(sk_defer){glDeleteShader(fs);p->pending=1;nhl_gl_op=NULL;return p;}}   /* finished by program_finish() */
+    GLint ok;glGetProgramiv(p->id,GL_LINK_STATUS,&ok);
     if(!ok){char log[8192];glGetProgramInfoLog(p->id,sizeof(log),NULL,log);fprintf(stderr,"[GL-LINK] %s\n",log);exit(1);}
     glDeleteShader(fs);glUseProgram(p->id);program=p->id;
     for(unsigned i=0;i<20;i++)p->locations[i]=glGetUniformLocation(p->id,uniform_names[i]);
@@ -244,6 +257,23 @@ static ShaderProgram *make_program(const char *source,GLuint vs)
     return p;
 }
 static void prewarm_note_program(const uint32_t *key,GLuint vs);
+/* Shader prebuild (gl_shader_prewarm.inc): while sk_defer is set, compiles and links are only
+ * started, so the driver can run them on its compiler threads (KHR/ARB_parallel_shader_compile);
+ * program_finish() then reads each result. A program that fails is never selected (its draws
+ * use the generic program), and a vertex program that fails is dropped (its draws use the CPU). */
+int sk_defer;
+static void program_finish(ShaderProgram *p)
+{
+    if(!p->pending)return;
+    p->pending=0;GLint ok=0;glGetProgramiv(p->id,GL_LINK_STATUS,&ok);
+    if(!ok){char log[8192];glGetProgramInfoLog(p->id,sizeof(log),NULL,log);
+        fprintf(stderr,"[GL-LINK] prebuilt shader %u failed, not used: %s\n",(unsigned)(p-programs),log);
+        p->vs=0;p->generic=0;memset(p->key,0xFF,sizeof p->key);return;}
+    glUseProgram(p->id);program=p->id;
+    for(unsigned i=0;i<20;i++)p->locations[i]=glGetUniformLocation(p->id,uniform_names[i]);
+    for(int i=0;i<4;i++)glUniform1i(p->locations[11+i],i);
+}
+#include "gl_rc_codegen.inc"
 static void select_program(const Nv2aCombiner *rc,GLuint vs)
 {
     ShaderProgram *p=&programs[0];
@@ -251,7 +281,21 @@ static void select_program(const Nv2aCombiner *rc,GLuint vs)
     ShaderProgram *fallback=p;
     if(rc){uint32_t key[36]={rc->control,rc->stage_program,rc->final0,rc->final1};
         for(int i=0;i<8;i++){key[4+4*i]=rc->color_icw[i];key[5+4*i]=rc->alpha_icw[i];key[6+4*i]=rc->color_ocw[i];key[7+4*i]=rc->alpha_ocw[i];}
-        for(unsigned i=1;i<program_count;i++)if(!programs[i].generic&&programs[i].vs==vs&&!memcmp(key,programs[i].key,sizeof(key))){p=&programs[i];break;}
+        /* Direct-mapped index on (key, vertex shader): one compare instead of scanning every
+         * specialized program per draw (that scan was ~3% of the render thread). */
+        static uint16_t slot_of[2048];uint32_t h=2166136261u;
+        for(int i=0;i<36;i++)h=(h^key[i])*16777619u;
+        h=(h^vs)*16777619u;h=(h^(h>>15))&2047u;
+        {unsigned s=slot_of[h];if(s&&s<program_count&&!programs[s].generic&&programs[s].vs==vs&&!memcmp(key,programs[s].key,sizeof(key)))p=&programs[s];}
+        if(p==fallback){
+            for(unsigned i=1;i<program_count;i++)if(!programs[i].generic&&programs[i].vs==vs&&!memcmp(key,programs[i].key,sizeof(key))){p=&programs[i];break;}
+            if(p!=fallback)slot_of[h]=(uint16_t)(p-programs);
+        }
+        if(p==fallback&&program_count<512&&rc_codegen_on()){
+            char *src=rc_codegen(key);if(!src)fatal("shader allocation");
+            p=make_program(src,vs);p->generic=0;memcpy(p->key,key,sizeof(key));free(src);prewarm_note_program(key,vs);
+            fprintf(stderr,"[GL-SPECIALIZE] shader=%u stages=%u (generated)\n",program_count-1,rc->control&255);
+        }
         if(p==fallback&&program_count<512){
             char prefix[4096];int n=snprintf(prefix,sizeof(prefix),"#version 330 core\n#define RC_SPECIALIZED\n#define RC_H0 %uu\n#define RC_H1 %uu\n#define RC_H2 %uu\n#define RC_H3 %uu\n#define RC_WORDS ",key[0],key[1],key[2],key[3]);
             for(int i=0;i<8;i++)n+=snprintf(prefix+n,sizeof(prefix)-(size_t)n,"%suvec4(%uu,%uu,%uu,%uu)",i?",":"",key[4+4*i],key[5+4*i],key[6+4*i],key[7+4*i]);
@@ -260,8 +304,10 @@ static void select_program(const Nv2aCombiner *rc,GLuint vs)
             if(!src)fatal("shader allocation");strcpy(src,prefix);strcat(src,body);p=make_program(src,vs);p->generic=0;memcpy(p->key,key,sizeof(key));free(src);prewarm_note_program(key,vs);
             fprintf(stderr,"[GL-SPECIALIZE] shader=%u stages=%u\n",program_count-1,rc->control&255);
         }
+        if(p!=fallback)slot_of[h]=(uint16_t)(p-programs);
     }
-    active_program=p;if(program!=p->id){program=p->id;glUseProgram(program);}
+    {extern int sk_defer;if(p->pending&&!sk_defer)program_finish(p);}   /* prebuilt and still compiling: wait for this one */
+    active_program=p;if(!p->pending&&program!=p->id){program=p->id;glUseProgram(program);}
 }
 
 static void ov_settings_load(void);static void ov_settings_after_init(void);static int aniso_dirty;   /* JOJO item 14, gl_overlay.inc */
@@ -269,13 +315,23 @@ static void prewarm_load(void);
 static void init(void)
 {
     if(window)return;
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
-    window=SDL_CreateWindow("NHL Hitz Pro — Linux",SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,960,720,SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE);
-    if(!window || !(context=SDL_GL_CreateContext(window)))fatal("OpenGL window");
+    /* The GPU vertex-program path needs OpenGL 4.3 (gpu_vertex_shader). Mesa hands out its
+     * best core version for a 3.3 request, but NVIDIA's driver gives exactly what is asked,
+     * which left every draw on the CPU vertex interpreter (about 10 fps). Ask for 4.3 first,
+     * then fall back to 3.3. */
+    {static const int want[2][2]={{4,3},{3,3}};
+    for(int try=0;try<2;try++){
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,want[try][0]);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,want[try][1]);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+        window=SDL_CreateWindow("NHL Hitz Pro — Linux",SDL_WINDOWPOS_CENTERED,
+            SDL_WINDOWPOS_CENTERED,960,720,SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE);
+        if(window&&(context=SDL_GL_CreateContext(window)))break;
+        fprintf(stderr,"[GL] OpenGL %d.%d core context not available\n",want[try][0],want[try][1]);
+        if(window){SDL_DestroyWindow(window);window=NULL;}
+    }}
+    if(!window||!context)fatal("OpenGL window");
     hitz_set_window_icon(window);
     ov_settings_load();   /* JOJO item 14: settings.ini fills in unset RECOMP_* */
     /* JOJO item 9: RECOMP_GL_FULLSCREEN=1 starts in desktop fullscreen (same as F11). */
@@ -454,12 +510,16 @@ static int snapshot_allocate(Texture *e,size_t span)
         budget=(size_t)mb*1024*1024;configured=1;}
     if(e->snapshot)return 0;
     if(span>budget)return 0;
+    /* Once a scan found every snapshot in use this frame, none can be evicted until the next flip: without
+     * this, each texture use without a snapshot rescanned all 1024 slots (4.5% of the Linux render thread). */
+    static uint64_t full_flip=~0ull;
+    if(snapshot_bytes+span>budget&&full_flip==flips)return 0;
     while(snapshot_bytes+span>budget){
         Texture *old=NULL;
         /* Keep this frame's working set resident instead of repeatedly
          * copying/evicting it when the scene exceeds the memory budget. */
         for(int i=0;i<1024;i++)if(&textures[i]!=e&&textures[i].snapshot&&textures[i].used<flips&&(!old||textures[i].used<old->used))old=&textures[i];
-        if(!old)return 0;
+        if(!old){full_flip=flips;return 0;}
         uint64_t hash=texture_memory_hash(old->snapshot,old->snapshot_size);int valid=old->valid;
         snapshot_release(old);old->hash=hash;old->valid=valid;
     }
@@ -508,7 +568,8 @@ static GLuint texture(const Nv2aTexture *t)
         /* Exact byte comparisons avoid serial hashing for resident textures.
          * The bounded snapshot cache retains every-use validation and catches
          * writes anywhere in a texture, even between draws in one frame. */
-        if(!changed&&e->watch_epoch==watch_epoch&&watch_clean_slot((int)(e-textures),raw,span)){hash=e->hash;watch_skips++;watch_skip_bytes+=span;}
+        if(!changed&&e->memo_gen&&e->memo_gen==memo_gen_now()&&memo_on()){hash=e->hash;memo_hits++;}
+        else if(!changed&&e->watch_epoch==watch_epoch&&watch_clean_slot((int)(e-textures),raw,span)){hash=e->hash;watch_skips++;watch_skip_bytes+=span;}
         else {
         if(watch_on>0)watch_fallbacks++;
         if(e->snapshot)changed|=cw_memcmp(e->snapshot,raw,span);
@@ -536,6 +597,7 @@ static GLuint texture(const Nv2aTexture *t)
     if(raw){int allocated=snapshot_allocate(e,span);if(e->snapshot&&(changed||allocated))memcpy(e->snapshot,raw,span);}
     if(defer_hash&&!e->snapshot){hash=texture_memory_hash(raw,span);hashed_bytes+=span;}
     e->hash=hash;e->valid=1;e->watch_epoch=raw?watch_epoch:0;
+    e->memo_gen=raw&&!defer_hash?memo_gen_now():0;
     e->used=flips;
     if(hitz_gl_pack_active(scale)&&e->pack_index>=0){
         GLuint replacement=hitz_gl_pack_get(e->pack_index,flips,&sampled_mips);
@@ -546,7 +608,7 @@ static GLuint texture(const Nv2aTexture *t)
 
 static void clear(const Nv2aSurface *s,const Nv2aRenderState *rs,uint32_t flags,uint32_t argb,uint32_t zs)
 {
-    init();Target *r=target(s);if(!r)return;
+    init();Target *r=target(s);if(!r)return;memo_local_gen++;
     bind_target(r,rs->zeta_va);glDisable(GL_SCISSOR_TEST);
     GLbitfield bits=0;
     if(flags&0xf0){glColorMask((flags&0x10)!=0,(flags&0x20)!=0,(flags&0x40)!=0,(flags&0x80)!=0);
@@ -677,7 +739,7 @@ static void events(void)
 #include "gl_frame_profile.inc"
 static void flip(void)
 {
-    init();events();Target *r=NULL;unsigned captured=0;
+    init();events();sk_poll();Target *r=NULL;unsigned captured=0;
     for(int i=0;i<32;i++){
         Target *candidate=&targets[i];
         if(!candidate->uses)continue;
@@ -718,6 +780,11 @@ static void flip(void)
         if(ov_mode)ov_pause(r);
     }
     hitz_gl_pack_pump(flips);
+    {   /* RECOMP_AB=<file> (testing): g_hitz_ab = 1 while that file exists, checked every 30 flips, so two
+         * behaviours can be compared in the same match. -1 when not set. */
+        static const char *ab=(const char *)-1;if(ab==(const char *)-1)ab=getenv("RECOMP_AB");
+        if(ab&&flips%30==0){extern int g_hitz_ab;g_hitz_ab=access(ab,F_OK)==0;}
+    }
     uint64_t now=SDL_GetPerformanceCounter();double freq=(double)SDL_GetPerformanceFrequency();
     HitzGlPackStats pack;hitz_gl_pack_stats(&pack);
     prof_flip(now/freq,(now-last_present)*1000/freq);
@@ -782,6 +849,7 @@ static const Nv2aBackend backend={clear,draw,flip};
 extern void nv2a_blit_register(void (*fn)(uint32_t,uint32_t,uint32_t,uint32_t));
 static void blit(uint32_t src,uint32_t dst,uint32_t w,uint32_t h)
 {
+    memo_local_gen++;
     Target *a=NULL;for(int i=0;i<32;i++)if(targets[i].va==src&&targets[i].w==w&&targets[i].h==h){a=&targets[i];break;}
     if(!a)return;resolve(a);
     Nv2aSurface s={.color_va=dst,.width=w,.height=h,.bytes_per_pixel=(a->format&15)<=3?2:4,.aa_sx=1,.aa_sy=1};

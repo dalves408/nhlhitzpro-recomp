@@ -432,6 +432,7 @@ void nhl_guest_wbinvd(void)
 const char *volatile nhl_gl_op;
 volatile unsigned long long nhl_gl_op_start;
 
+int g_hitz_ab = -1;   /* A/B test switch (backend_gl.c RECOMP_AB); -1 = not testing */
 void nhl_wait_gpu_fence(uint32_t word, uint32_t target)
 {
     volatile LONG *completed = (volatile LONG *)((uintptr_t)g_xbox_mem_offset + word);

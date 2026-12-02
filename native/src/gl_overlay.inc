@@ -7,19 +7,24 @@
  * An environment variable that is set still wins at start-up, as on Windows. */
 #include <sys/stat.h>
 #include <unistd.h>
-#include "gl_overlay_font.h"
+#include "../ui/nhl_ui.h"           /* the menus' drawing, shared with Windows */
+#include "gl_ui_font.h"
+#include "../overrides/linux/nhl_keymap.h"
+extern int xbox_InputSdlKeyToVk(int key);          /* keyboard_sdl.c */
+extern void nhl_keymap_reload(void);               /* keyboard.c override */
+static int ov_page,ov_col,ov_listen,ov_dirty;static unsigned char ov_keys[NHL_KEYMAP_COUNT][2];static char ov_msg[96];
 extern volatile int nhl_input_block;
 extern void xbox_set_vblank_hz(unsigned hz);
 enum{IT_RES,IT_FS,IT_ASPECT,IT_STRETCH,IT_VSYNC,IT_FPS,IT_AA,IT_ANISO,IT_HIRES,IT_CLOSE,IT_QUIT,SET_ITEMS};
-static const unsigned SET_FPS_HZ[6]={30,60,120,144,240,0};
-static const char *const SET_LABEL[SET_ITEMS]={"Render Scale","Fullscreen","Aspect Ratio","Stretch image","VSync","Frame Rate","Anti-aliasing","Anisotropic filter","Hi-res textures","Close menu","Quit game"};
+static const unsigned SET_FPS_HZ[5]={30,60,120,144,240};   /* no "uncapped": it kept the game at 60 Hz; 240 is the top */
+static const char *const SET_LABEL[SET_ITEMS]={"Render scale","Fullscreen","Aspect ratio","Stretch image","VSync","Frame rate","Anti-aliasing","Anisotropic filter","Hi-res textures","CLOSE MENU","QUIT GAME"};
 static const char *const SET_RES[5]={"1x  640x480 (Native)","2x  1280x960","3x  1920x1440","4x  2560x1920","5x  3200x2400"};
 static const char *const SET_OFFON[2]={"Off","On"};
 static const char *const SET_ANISO[5]={"Off","2x","4x","8x","16x"};
 static const char *const SET_STRETCH[2]={"Off (keeps shape)","On (fills window)"};
 static const char *const SET_ASPECT[NHL_WS_MODES]={"4:3 (original)","16:9 widescreen","16:10 widescreen","21:9 ultrawide"};
 static const char *const SET_AA[4]={"Off","2x MSAA","4x MSAA","8x MSAA"};
-static const char *const SET_FPS[6]={"30","60 (original)","120","144","240","Uncapped"};
+static const char *const SET_FPS[5]={"30","60 (original)","120","144","240"};
 static int ov_mode;            /* 0 none, 1 quit prompt, 2 settings, 3 restart prompt (item 25) */
 static char ov_cwd[4096];
 static int ov_qsel,ov_sel,ov_armed;
@@ -62,7 +67,7 @@ static void cfg_put(const char *k,int v){cfg_put_s("display",k,v);}
 static const char *env_injected[16];static int env_injected_n;
 static void env_default(const char *name,int v){char b[32];snprintf(b,sizeof b,"%d",v);
     if(!getenv(name)&&env_injected_n<16)env_injected[env_injected_n++]=name;setenv(name,b,0);}
-static int fps_index(int hz){int best=0,bd=1<<30;if(hz>=360)hz=0;for(int i=0;i<6;i++){int d=abs((int)SET_FPS_HZ[i]-hz);if(d<bd){bd=d;best=i;}}return best;}
+static int fps_index(int hz){int best=0,bd=1<<30;if(hz<=0||hz>240)hz=240;for(int i=0;i<5;i++){int d=abs((int)SET_FPS_HZ[i]-hz);if(d<bd){bd=d;best=i;}}return best;}
 /* The largest rectangle of the picture's shape (4:3, or the chosen widescreen one) in a w x h area. */
 static void ov_fit_image(int w,int h,int *vw,int *vh)
 {int n,d;nhl_ws_ratio(&n,&d);*vw=w;*vh=w*d/n;if(*vh>h){*vh=h;*vw=h*n/d;}if(s_stretch){*vw=w;*vh=h;}}
@@ -96,7 +101,7 @@ static void ov_settings_load(void)
     env_default("RECOMP_GL_MSAA",cfg_get("msaa",1));
     {int hz=cfg_get("frame_rate",60);s_fpsi=fps_index(hz);
      if(!present_env){env_default("RECOMP_PRESENT_HZ",(int)SET_FPS_HZ[s_fpsi]);
-        if(SET_FPS_HZ[s_fpsi]&&SET_FPS_HZ[s_fpsi]!=60)xbox_set_vblank_hz(SET_FPS_HZ[s_fpsi]);}}
+        if(SET_FPS_HZ[s_fpsi]!=60)xbox_set_vblank_hz(SET_FPS_HZ[s_fpsi]);}}
     s_stretch=cfg_get("stretch",0)!=0;
     nhl_ws_set(cfg_get("aspect",0));if(nhl_ws_mode())ov_window_shape();
     s_hires=getenv("RECOMP_HIRES")?atoi(getenv("RECOMP_HIRES"))!=0:cfg_get_s("textures","enabled",0)!=0;s_hires_boot=s_hires;
@@ -132,7 +137,7 @@ static int aniso_index(void){return anisotropy>=16?4:anisotropy>=8?3:anisotropy>
 static int set_disabled(int i){return i==IT_HIRES&&(s_scale_cfg<2||!hitz_gl_pack_available(5));}
 static int set_count(int i)
 {
-    switch(i){case IT_RES:case IT_ANISO:return 5;case IT_FPS:return 6;
+    switch(i){case IT_RES:case IT_ANISO:return 5;case IT_FPS:return 5;
     case IT_AA:return 4;case IT_ASPECT:return NHL_WS_MODES;case IT_FS:case IT_STRETCH:case IT_VSYNC:case IT_HIRES:return 2;}return 0;
 }
 static int set_get(int i)
@@ -163,7 +168,7 @@ static void set_put(int i,int v)
     case IT_ASPECT:nhl_ws_set(v);cfg_put("aspect",v);ov_window_shape();break;
     case IT_STRETCH:s_stretch=v;cfg_put("stretch",v);break;
     case IT_VSYNC:s_vsync=v;cfg_put("vsync",v);ov_apply_swap();break;
-    case IT_FPS:s_fpsi=v;present_hz=SET_FPS_HZ[v];cfg_put("frame_rate",(int)SET_FPS_HZ[v]);xbox_set_vblank_hz(SET_FPS_HZ[v]?SET_FPS_HZ[v]:60);ov_apply_swap();break;
+    case IT_FPS:s_fpsi=v;present_hz=SET_FPS_HZ[v];cfg_put("frame_rate",(int)SET_FPS_HZ[v]);xbox_set_vblank_hz(SET_FPS_HZ[v]);ov_apply_swap();break;
     case IT_ANISO:{float a=v?(float)(1<<v):1.0f,mx=1;
         if(epoxy_gl_version()>=46||epoxy_has_gl_extension("GL_EXT_texture_filter_anisotropic"))glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT,&mx);
         anisotropy=a>mx?mx:a;aniso_dirty=1;cfg_put("anisotropy",v?1<<v:1);break;}
@@ -171,117 +176,146 @@ static void set_put(int i,int v)
     case IT_HIRES:s_hires=v;cfg_put_s("textures","enabled",v);if(hitz_gl_pack_available(5)){hitz_gl_pack_set_live(v);textures_flush();}break;   /* item 26: live, as on Windows */
     }
 }
-/* ---- drawing: one small program, quads from two alpha atlases ---- */
-typedef struct{float x,y,u,v,r,g,b,a;}OvVert;
+/* ---- keymap.ini, beside settings.ini (read by overrides/linux/keyboard.c) ---- */
+static const char *const OV_KEY_ID[NHL_KEYMAP_COUNT]={
+#define X(id,label,k0,k1) #id,
+    NHL_KEYMAP(X)
+#undef X
+};
+static const unsigned char OV_KEY_DEFAULT[NHL_KEYMAP_COUNT][2]={
+#define X(id,label,k0,k1) {k0,k1},
+    NHL_KEYMAP(X)
+#undef X
+};
+static int ov_keys_path(char *o,size_t n)
+{
+    char *sl;if(!ov_cfg_path(o,n)||!(sl=strrchr(o,'/')))return 0;
+    snprintf(sl+1,n-(size_t)(sl+1-o),"keymap.ini");return 1;
+}
+static void ov_keys_load(void)
+{
+    char path[4096],line[256];FILE *f;int in=0;
+    memcpy(ov_keys,OV_KEY_DEFAULT,sizeof ov_keys);
+    if(!ov_keys_path(path,sizeof path)||!(f=fopen(path,"r")))return;
+    while(fgets(line,sizeof line,f)){char *s=line,k[80];int v;while(*s==' '||*s=='\t')s++;
+        if(*s=='['){in=!strncmp(s,"[keys]",6);continue;}
+        if(!in||sscanf(s,"%79[^= \t] = %d",k,&v)!=2||v<0||v>255)continue;
+        for(int i=0;i<NHL_KEYMAP_COUNT;i++){size_t n=strlen(OV_KEY_ID[i]);
+            if(!strncmp(k,OV_KEY_ID[i],n)&&(!k[n]||!strcmp(k+n,"_alt"))){ov_keys[i][k[n]?1:0]=(unsigned char)v;break;}}}
+    fclose(f);
+}
+static void ov_keys_save(void)
+{
+    char path[4096],tmp[4200];FILE *f;int ok=0;
+    if(ov_keys_path(path,sizeof path)){snprintf(tmp,sizeof tmp,"%s.tmp",path);
+        if((f=fopen(tmp,"w"))){fputs("[keys]\n",f);
+            for(int i=0;i<NHL_KEYMAP_COUNT;i++)fprintf(f,"%s=%d\n%s_alt=%d\n",OV_KEY_ID[i],ov_keys[i][0],OV_KEY_ID[i],ov_keys[i][1]);
+            ok=fclose(f)==0&&rename(tmp,path)==0;}}
+    if(!ok)snprintf(ov_msg,sizeof ov_msg,"The keys could not be saved.");
+    nhl_keymap_reload();
+}
+/* ---- drawing: nhl_ui.c draws the menu into a buffer, shown as one texture over the dimmed picture ---- */
 static GLuint ov_prog,ov_vao,ov_vbo,ov_tex[2];static GLint ov_usz;
-static OvVert ov_buf[24000];static int ov_n,ov_cur;
-static float ov_sw,ov_sh;
+static int ov_pw,ov_ph;static NuiHits ov_hits;
+/* nhl_ui.h's text: the baked DejaVu atlases, sampled into the buffer */
+static float ov_nui_text(NuiCanvas *c,const char *s,float x,float cy,float size,int style,float wide,uint32_t rgb,int draw)
+{
+    int f=style==NUI_REG?0:1,cw=ui_font[f].cw,ch=ui_font[f].ch,aw=ui_font[f].w;
+    const unsigned char *px=ui_font[f].px;
+    float k=size/NUI_FONT_SIZE,kx=k*wide*0.88f,w=0;     /* DejaVu is wider than the Windows font */
+    for(const char *p=s;*p;p++){int g=(unsigned char)*p;if(g<32||g>126)g='?';g-=32;
+        if(draw&&g){
+            float gx=x+w-NUI_FONT_PAD*kx,gy=cy-ch*k/2;int u0=g%16*cw,v0=g/16*ch;
+            int xa=(int)gx,xb=(int)(gx+cw*kx)+1,ya=(int)gy,yb=(int)(gy+ch*k)+1;
+            if(xa<0)xa=0;if(ya<0)ya=0;if(xb>c->w)xb=c->w;if(yb>c->h)yb=c->h;
+            for(int y=ya;y<yb;y++)for(int xx=xa;xx<xb;xx++){
+                float sum=0;
+                for(int j=0;j<3;j++)for(int i=0;i<3;i++){          /* 3 x 3 bilinear samples per pixel */
+                    float u=(xx+(i+.5f)/3-gx)/kx-.5f,v=(y+(j+.5f)/3-gy)/k-.5f;
+                    if(u<0||v<0||u>=cw-1||v>=ch-1)continue;
+                    int iu=(int)u,iv=(int)v;float fu=u-iu,fv=v-iv;
+                    const unsigned char *q=px+(size_t)(v0+iv)*aw+u0+iu;
+                    sum+=(q[0]*(1-fu)+q[1]*fu)*(1-fv)+(q[aw]*(1-fu)+q[aw+1]*fu)*fv;}
+                int a=(int)(sum/9+.5f);if(a<=0)continue;if(a>255)a=255;
+                uint32_t *d=&c->px[(size_t)y*c->w+xx],o=*d;int ia=255-a;
+                uint32_t r=(((rgb>>16)&255)*a+((o>>16)&255)*ia+127)/255,gg=(((rgb>>8)&255)*a+((o>>8)&255)*ia+127)/255,
+                         b=((rgb&255)*a+(o&255)*ia+127)/255,al=a+((o>>24)*ia+127)/255;
+                *d=al<<24|r<<16|gg<<8|b;}
+        }
+        w+=ui_font[f].adv[g]*kx;}
+    return w;
+}
 static void ov_gl_init(void)
 {
     if(ov_prog)return;
-    static const char *vsrc="#version 330 core\nlayout(location=0) in vec2 p;layout(location=1) in vec2 t;layout(location=2) in vec4 c;uniform vec2 sz;out vec2 vt;out vec4 vc;\n"
-        "void main(){vt=t;vc=c;gl_Position=vec4(p.x/sz.x*2.0-1.0,1.0-p.y/sz.y*2.0,0.0,1.0);}\n";
-    static const char *fsrc="#version 330 core\nin vec2 vt;in vec4 vc;uniform sampler2D tx;out vec4 o;\nvoid main(){o=vec4(vc.rgb,vc.a*texture(tx,vt).r);}\n";
+    static const char *vsrc="#version 330 core\nlayout(location=0) in vec2 p;layout(location=1) in vec2 t;uniform vec2 sz;out vec2 vt;\n"
+        "void main(){vt=t;gl_Position=vec4(p.x/sz.x*2.0-1.0,1.0-p.y/sz.y*2.0,0.0,1.0);}\n";
+    static const char *fsrc="#version 330 core\nin vec2 vt;uniform sampler2D tx;out vec4 o;\nvoid main(){o=texture(tx,vt);}\n";
     GLuint vs=glCreateShader(GL_VERTEX_SHADER),fs=glCreateShader(GL_FRAGMENT_SHADER);
     glShaderSource(vs,1,&vsrc,NULL);glCompileShader(vs);glShaderSource(fs,1,&fsrc,NULL);glCompileShader(fs);
     ov_prog=glCreateProgram();glAttachShader(ov_prog,vs);glAttachShader(ov_prog,fs);glLinkProgram(ov_prog);
     {GLint ok=0;glGetProgramiv(ov_prog,GL_LINK_STATUS,&ok);if(!ok)fprintf(stderr,"[GL-OVERLAY] program link failed\n");}
     ov_usz=glGetUniformLocation(ov_prog,"sz");
     glGenVertexArrays(1,&ov_vao);glBindVertexArray(ov_vao);glGenBuffers(1,&ov_vbo);glBindBuffer(GL_ARRAY_BUFFER,ov_vbo);
-    glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,sizeof(OvVert),(void*)0);
-    glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(OvVert),(void*)8);
-    glEnableVertexAttribArray(2);glVertexAttribPointer(2,4,GL_FLOAT,GL_FALSE,sizeof(OvVert),(void*)16);
+    glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,16,(void*)0);
+    glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,16,(void*)8);
     glGenTextures(2,ov_tex);
-    for(int i=0;i<2;i++){glBindTexture(GL_TEXTURE_2D,ov_tex[i]);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_R8,i?font_body_w:font_title_w,i?font_body_h:font_title_h,0,GL_RED,GL_UNSIGNED_BYTE,i?font_body_px:font_title_px);
-        glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    for(int i=0;i<2;i++){glBindTexture(GL_TEXTURE_2D,ov_tex[i]);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
 }
-static void ov_flush(void)
+static void ov_upload(GLuint tex,int w,int h,const uint32_t *px)
 {
-    if(!ov_n)return;glBindTexture(GL_TEXTURE_2D,ov_tex[ov_cur]);
-    glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(ov_n*sizeof(OvVert)),ov_buf,GL_STREAM_DRAW);glDrawArrays(GL_TRIANGLES,0,ov_n);ov_n=0;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    glBindTexture(GL_TEXTURE_2D,tex);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_BGRA,GL_UNSIGNED_INT_8_8_8_8_REV,px);
 }
-static void ov_quad(int font,float x0,float y0,float x1,float y1,float u0,float v0,float u1,float v1,unsigned rgb,float a)
+static void ov_quad(GLuint tex,float x0,float y0,float x1,float y1)
 {
-    if(font!=ov_cur){ov_flush();ov_cur=font;}if(ov_n+6>(int)(sizeof ov_buf/sizeof ov_buf[0]))ov_flush();
-    float r=((rgb>>16)&255)/255.f,g=((rgb>>8)&255)/255.f,b=(rgb&255)/255.f;
-    OvVert q[4]={{x0,y0,u0,v0,r,g,b,a},{x1,y0,u1,v0,r,g,b,a},{x1,y1,u1,v1,r,g,b,a},{x0,y1,u0,v1,r,g,b,a}};
-    static const int ix[6]={0,1,2,0,2,3};for(int i=0;i<6;i++)ov_buf[ov_n++]=q[ix[i]];
+    float q[24]={x0,y0,0,0, x1,y0,1,0, x1,y1,1,1, x0,y0,0,0, x1,y1,1,1, x0,y1,0,1};
+    glBindTexture(GL_TEXTURE_2D,tex);glBufferData(GL_ARRAY_BUFFER,sizeof q,q,GL_STREAM_DRAW);glDrawArrays(GL_TRIANGLES,0,6);
 }
-#define FONT_W(f) ((f)?font_body_w:font_title_w)
-#define FONT_H(f) ((f)?font_body_h:font_title_h)
-#define FONT_CW(f) ((f)?font_body_cw:font_title_cw)
-#define FONT_CH(f) ((f)?font_body_ch:font_title_ch)
-#define FONT_ADV(f) ((f)?font_body_adv:font_title_adv)
-static void ov_rect(float x0,float y0,float x1,float y1,unsigned rgb,float a)
-{   /* the solid block in the body atlas's last cell */
-    float cw=font_body_cw,ch=font_body_ch,cx=(95%16)*cw+cw/2,cy=(95/16)*ch+ch/2;
-    ov_quad(1,x0,y0,x1,y1,cx/font_body_w,cy/font_body_h,cx/font_body_w,cy/font_body_h,rgb,a);
-}
-static float ov_text_w(int f,const char *s,float px){float w=0;for(;*s;s++){int c=(unsigned char)*s;if(c<32||c>126)c='?';w+=FONT_ADV(f)[c-32];}return w*px/48.f;}
-/* item 25: the largest size <= px at which s fits in maxw (glyph overhang included) */
-static float ov_fit(int f,const char *s,float px,float maxw){float w=ov_text_w(f,s,px)+px/12.f;return (w>maxw&&w>0)?px*maxw/w:px;}
-/* align: 0 left, 1 center, 2 right, in the box x0..x1; vertically centred on cy */
-static void ov_text(int f,const char *s,float px,float x0,float x1,float cy,int align,unsigned rgb)
+/* Draws the open menu at pw x ph and uploads it. */
+static void ov_render(int pw,int ph,float sc)
 {
-    float k=px/48.f,w=ov_text_w(f,s,px),x=align==0?x0:align==1?(x0+x1-w)/2:x1-w;
-    float cw=FONT_CW(f),ch=FONT_CH(f),y=cy-ch*k/2;
-    for(;*s;s++){int c=(unsigned char)*s;if(c<32||c>126)c='?';int i=c-32;float u=(i%16)*cw,v=(i/16)*ch;
-        if(c!=' ')ov_quad(f,x-2*k,y,x+(cw-2)*k,y+ch*k,u/FONT_W(f),v/FONT_H(f),(u+cw-2)/FONT_W(f),(v+ch)/FONT_H(f),rgb,1);
-        x+=FONT_ADV(f)[i]*k;}
+    uint32_t *buf=(uint32_t*)calloc((size_t)pw*ph,4);if(!buf)return;
+    NuiCanvas c;memset(&c,0,sizeof c);c.px=buf;c.w=pw;c.h=ph;c.s=sc;c.text=ov_nui_text;
+    if(ov_mode!=2)nui_quit(&c,ov_qsel,&ov_hits);
+    else{
+        NuiSettings u;static char val[IT_CLOSE][96];memset(&u,0,sizeof u);
+        u.f1=1;u.tabs[0]="VIDEO";u.tabs[1]="CONTROLS";u.ntabs=2;u.tab=ov_page;u.page=ov_page?NUI_PAGE_CONTROLS:NUI_PAGE_VIDEO;
+        u.sel=ov_sel;u.col=ov_col;u.listening=ov_listen;u.keys=(const unsigned char (*)[2])ov_keys;
+        if(!ov_page){
+            for(int i=0;i<IT_CLOSE;i++){snprintf(val[i],sizeof val[i],"%s",set_text(i));
+                u.rows[i].label=SET_LABEL[i];u.rows[i].value=val[i];u.rows[i].disabled=set_disabled(i);}
+            u.nrows=IT_CLOSE;u.buttons[0]=SET_LABEL[IT_CLOSE];u.buttons[1]=ov_armed?"PRESS AGAIN":SET_LABEL[IT_QUIT];u.nbuttons=2;}
+        u.help=ov_msg[0]?ov_msg:ov_page?"Enter picks a slot, Del clears  -  F1 or Esc closes":"F1 or Esc closes  -  saved at once";
+        nui_settings(&c,&u,&ov_hits);}
+    ov_upload(ov_tex[1],pw,ph,buf);free(buf);
 }
 static void ov_draw(int cw,int ch)
 {
-    ov_gl_init();ov_sw=(float)cw;ov_sh=(float)ch;
+    int quit=ov_mode!=2,dw=quit?NUI_QUIT_W:NUI_F1_W,dh=quit?NUI_QUIT_H:NUI_F1_H;
+    float sc=cw*(quit?0.92f:0.97f)/dw,sy=ch*(quit?NUI_QUIT_H/576.0f:0.94f)/dh;if(sy<sc)sc=sy;
+    int pw=(int)(dw*sc+.5f),ph=(int)(dh*sc+.5f);if(pw<1||ph<1)return;
+    ov_gl_init();
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,cw,ch);
     glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);
-    glColorMask(1,1,1,1);glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glColorMask(1,1,1,1);glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);   /* premultiplied */
     glUseProgram(ov_prog);glUniform2f(ov_usz,(float)cw,(float)ch);glUniform1i(glGetUniformLocation(ov_prog,"tx"),0);
-    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindVertexArray(ov_vao);glBindBuffer(GL_ARRAY_BUFFER,ov_vbo);ov_n=0;ov_cur=1;
-    ov_rect(0,0,(float)cw,(float)ch,0,150/255.f);                         /* dim: black, alpha 150 */
-    if(ov_mode==1||ov_mode==3){int rs=ov_mode==3;
-        const char *msg=rs?"Restart now to apply changes?":"Do you want to quit?";
-        float dw=ch*4/5.f;if(dw>cw*0.9f)dw=cw*0.9f;float dh=dw*9/20,pad=dh*0.12f,tp=dh*0.17f*1.25f;
-        {float need=ov_text_w(1,msg,tp)+tp/12.f+2*pad;if(need>dw)dw=need<cw*0.95f?need:cw*0.95f;}   /* grow to the text, then clamp */
-        tp=ov_fit(1,msg,tp,dw-2*pad);
-        float dx=(cw-dw)/2,dy=(ch-dh)/2,in=dh/40+2;
-        ov_rect(dx,dy,dx+dw,dy+dh,0xFF7A00,1);ov_rect(dx+in,dy+in,dx+dw-in,dy+dh-in,0x0E1628,1);
-        ov_text(1,msg,tp,dx+pad,dx+dw-pad,dy+dh*0.31f,1,0xFFFFFF);
-        float bw=dh*2/3,bh=dh*0.28f,by=dy+dh*0.58f;
-        for(int i=0;i<2;i++){float bx=i?dx+dw/2+dh/20:dx+dw/2-bw-dh/20;int on=ov_qsel==i;
-            ov_rect(bx,by,bx+bw,by+bh,on?0xFF7A00:0x343C4E,1);{const char *bl=i?"YES":rs?"LATER":"NO";ov_text(1,bl,ov_fit(1,bl,dh*0.15f*1.25f,bw-bh*0.4f),bx,bx+bw,by+bh/2,1,on?0x0A0A0E:0xC8D2E1);}}
-    }else{
-        float rh=ch*6.5f/100.f;if(rh<22)rh=22;float dw=rh*17;if(dw>cw*0.95f){dw=cw*0.95f;rh=dw/17;}
-        float dh=rh*14.3f,dx=(cw-dw)/2,dy=(ch-dh)/2,in=dh/52+2;
-        ov_rect(dx,dy,dx+dw,dy+dh,0xFF7A00,1);ov_rect(dx+in,dy+in,dx+dw-in,dy+dh-in,0x0E1628,1);
-        ov_text(0,"SETTINGS",ov_fit(0,"SETTINGS",rh*0.8f*1.05f,dw-2*rh/3),dx,dx+dw,dy+rh/4+rh*0.525f,1,0xFFFFFF);
-        for(int i=0;i<SET_ITEMS;i++){int sel=i==ov_sel,dis=set_disabled(i);char buf[128];
-            float y=dy+rh*1.4f+i*rh,x0=dx+rh/3,x1=dx+dw-rh/3,y1=y+rh*0.82f;
-            ov_rect(x0,y,x1,y1,sel?0xFF7A00:dis?0x1C222E:0x343C4E,1);
-            unsigned tc=sel?0x0A0A0E:dis?0x5C6472:0xC8D2E1;
-            float tp=rh*0.56f*1.15f,lw;tp=ov_fit(1,SET_LABEL[i],tp,(x1-x0)*0.45f);lw=ov_text_w(1,SET_LABEL[i],tp);
-            ov_text(1,SET_LABEL[i],tp,x0+rh/3,x1,(y+y1)/2,0,tc);
-            if(set_count(i))snprintf(buf,sizeof buf,"<  %s  >",set_text(i));
-            else if(i==IT_QUIT&&ov_armed)snprintf(buf,sizeof buf,"press again to quit");
-            else if(i==IT_HIRES||set_disabled(i))snprintf(buf,sizeof buf,"%s",set_text(i));
-            else buf[0]=0;
-            {float avail=(x1-rh/3)-(x0+rh/3+lw+rh/2);ov_text(1,buf,ov_fit(1,buf,rh*0.56f*1.15f,avail),x0,x1-rh/3,(y+y1)/2,2,tc);}}
-        {float hy=dy+rh*1.4f+SET_ITEMS*rh+rh*0.35f,hs=rh*0.38f*1.15f;
-        static const char *h1="Up/Down choose, Left/Right change, Enter or A confirms.",*h2="Saved automatically. F1, Esc or B closes.";
-        float hw=dw-2*rh/3,h=ov_fit(1,h1,hs,hw);{float h2s=ov_fit(1,h2,hs,hw);if(h2s<h)h=h2s;}
-        ov_text(1,h1,h,dx+rh/3,dx+dw-rh/3,hy,0,0x96A2B6);ov_text(1,h2,h,dx+rh/3,dx+dw-rh/3,hy+rh*0.48f,0,0x96A2B6);}
-    }
-    ov_flush();
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindVertexArray(ov_vao);glBindBuffer(GL_ARRAY_BUFFER,ov_vbo);
+    if(ov_dirty||pw!=ov_pw||ph!=ov_ph){
+        static const uint32_t dim=0x96000000u;                                       /* black, alpha 150 */
+        ov_upload(ov_tex[0],1,1,&dim);ov_render(pw,ph,sc);ov_pw=pw;ov_ph=ph;ov_dirty=0;}
+    ov_quad(ov_tex[0],0,0,(float)cw,(float)ch);
+    {float x=(float)((cw-pw)/2),y=(float)((ch-ph)/2);ov_quad(ov_tex[1],x,y,x+pw,y+ph);}
     /* hand the backend its state back: everything is re-bound by the next draw */
     glDisable(GL_BLEND);glBindBuffer(GL_ARRAY_BUFFER,vbo);glBindVertexArray(vao);
     program=0;state_valid=0;bound_framebuffer=~0u;viewport_w=viewport_h=0;pack_invalidate_bindings(0);for(int i=0;i<4;i++)bound_samplers[i]=~0u;
 }
 extern void xbox_time_pause_begin(void),xbox_time_pause_end(void),xa2_set_muted(int);
 /* item 27: as backend_d3d11.c quit_open/quit_close: the guest clocks stop and the sound is muted while an overlay is up */
-static void ov_open(int m){if(!ov_mode){xbox_time_pause_begin();xa2_set_muted(1);fprintf(stderr,"[GL-OVERLAY] pause\n");}ov_mode=m;ov_qsel=0;ov_armed=0;if(m==2)ov_sel=0;nhl_input_block=1;}
-static void ov_close(void){if(ov_mode){xa2_set_muted(0);xbox_time_pause_end();fprintf(stderr,"[GL-OVERLAY] resume\n");}ov_mode=0;nhl_input_block=0;next_present_ns=0;}
+static void ov_open(int m){if(!ov_mode){xbox_time_pause_begin();xa2_set_muted(1);fprintf(stderr,"[GL-OVERLAY] pause\n");}ov_mode=m;ov_qsel=0;ov_armed=0;ov_listen=0;ov_col=0;ov_msg[0]=0;ov_dirty=1;if(m==2){ov_sel=0;ov_keys_load();}nhl_input_block=1;}
+static void ov_close(void){if(ov_mode){xa2_set_muted(0);xbox_time_pause_end();fprintf(stderr,"[GL-OVERLAY] resume\n");}ov_mode=0;ov_listen=0;nhl_input_block=0;next_present_ns=0;}
 static void ov_quit(const char *why){fprintf(stderr,"[GL-OVERLAY] quit: %s\n",why);fflush(stderr);exit(0);}
 static void ov_restart(void)
 {   /* settings.ini is written on every change; shut down like exit() would, then exec ourselves */
@@ -300,7 +334,7 @@ static void ov_restart(void)
     fprintf(stderr,"[GL-OVERLAY] restart: exec failed, exiting\n");fflush(stderr);_exit(1);
 }
 static void ov_settings_close(void){ov_close();}   /* item 27: no option needs a restart (mode 3 / ov_restart unused) */
-enum{OV_UP,OV_DOWN,OV_LEFT,OV_RIGHT,OV_OK,OV_BACK,OV_YES,OV_NO,OV_TAB};
+enum{OV_UP,OV_DOWN,OV_LEFT,OV_RIGHT,OV_OK,OV_BACK,OV_YES,OV_NO,OV_TAB,OV_CLEAR};
 static void ov_action(int a)
 {
     if(ov_mode==3){   /* restart prompt: same keys/buttons as the quit prompt */
@@ -310,36 +344,63 @@ static void ov_action(int a)
         else if(a==OV_NO||a==OV_BACK)ov_close();
         return;
     }
+    ov_dirty=1;
     if(ov_mode==1){
-        if(a==OV_LEFT||a==OV_RIGHT||a==OV_TAB||a==OV_UP||a==OV_DOWN)ov_qsel^=1;
+        if(a==OV_LEFT||a==OV_UP)ov_qsel=0;
+        else if(a==OV_RIGHT||a==OV_DOWN)ov_qsel=1;
+        else if(a==OV_TAB)ov_qsel^=1;
         else if(a==OV_OK){if(ov_qsel)ov_quit("Yes in the quit prompt");ov_close();}
         else if(a==OV_YES)ov_quit("Y in the quit prompt");
         else if(a==OV_NO||a==OV_BACK)ov_close();
         return;
     }
-    int n;
+    int n;ov_msg[0]=0;
+    if(a==OV_BACK){ov_settings_close();return;}
+    if(a==OV_TAB){ov_page^=1;if(ov_sel>=0)ov_sel=0;ov_col=0;ov_armed=0;return;}
+    if(ov_sel<0){                                                  /* the tab row */
+        if(a==OV_LEFT)ov_page=0;else if(a==OV_RIGHT)ov_page=1;else if(a==OV_DOWN||a==OV_OK)ov_sel=0;
+        return;}
+    if(ov_page){                                                   /* CONTROLS */
+        if(a==OV_UP||a==OV_DOWN||a==OV_LEFT||a==OV_RIGHT)
+            nui_key_move(&ov_sel,&ov_col,a==OV_LEFT?-1:a==OV_RIGHT?1:0,a==OV_UP?-1:a==OV_DOWN?1:0,0);
+        else if(a==OV_OK){ov_listen=1;snprintf(ov_msg,sizeof ov_msg,"Press the new key  (Esc cancels)");}
+        else if(a==OV_CLEAR){ov_keys[nui_key_order[ov_sel]][ov_col]=0;ov_keys_save();}
+        return;}
     switch(a){
-    case OV_UP:ov_armed=0;do ov_sel=(ov_sel+SET_ITEMS-1)%SET_ITEMS;while(set_disabled(ov_sel));break;
-    case OV_DOWN:case OV_TAB:ov_armed=0;do ov_sel=(ov_sel+1)%SET_ITEMS;while(set_disabled(ov_sel));break;
-    case OV_LEFT:case OV_RIGHT:if((n=set_count(ov_sel))>0)set_put(ov_sel,(set_get(ov_sel)+(a==OV_LEFT?n-1:1))%n);break;
+    case OV_UP:ov_armed=0;do ov_sel--;while(ov_sel>=0&&set_disabled(ov_sel));break;
+    case OV_DOWN:ov_armed=0;do{if(ov_sel<SET_ITEMS-1)ov_sel++;}while(set_disabled(ov_sel));break;
+    case OV_LEFT:case OV_RIGHT:
+        if(ov_sel>=IT_CLOSE){ov_sel=a==OV_LEFT?IT_CLOSE:IT_QUIT;ov_armed=0;}       /* the two buttons are side by side */
+        else if((n=set_count(ov_sel))>0)set_put(ov_sel,(set_get(ov_sel)+(a==OV_LEFT?n-1:1))%n);
+        break;
     case OV_OK:
         if(ov_sel==IT_CLOSE)ov_settings_close();
         else if(ov_sel==IT_QUIT){if(ov_armed)ov_quit("quit chosen in the settings overlay");ov_armed=1;}
         else if((n=set_count(ov_sel))>0)set_put(ov_sel,(set_get(ov_sel)+1)%n);
         break;
-    case OV_BACK:ov_settings_close();break;
     }
+}
+/* The key pressed while a slot waits for one; Esc cancels. */
+static void ov_listen_key(int vk)
+{
+    char n[24];ov_dirty=1;
+    if(vk==0x1B){ov_listen=0;ov_msg[0]=0;return;}
+    nui_key_name(vk,n,sizeof n);
+    if(!vk)snprintf(ov_msg,sizeof ov_msg,"The game can't read that key. Press another key.");
+    else if(nui_key_reserved(vk)||vk>255)snprintf(ov_msg,sizeof ov_msg,"%s is used by the game itself. Press another key.",n);
+    else if(ov_sel>=0&&ov_sel<NUI_KEYS){nui_key_assign(ov_keys,nui_key_order[ov_sel],ov_col,vk);ov_listen=0;ov_msg[0]=0;ov_keys_save();}
 }
 /* 1 = the event belongs to the overlay (the game does not see it) */
 static int ov_event(const SDL_Event *e)
 {
     if(e->type==SDL_KEYDOWN){SDL_Keycode k=HITZ_KEYSYM(*e);
         if(!ov_mode){if(e->key.repeat)return 0;if(k==SDLK_ESCAPE){ov_open(1);return 1;}if(k==SDLK_F1){ov_open(2);return 1;}return 0;}
+        if(ov_mode==2&&ov_listen){if(!e->key.repeat)ov_listen_key(xbox_InputSdlKeyToVk((int)k));return 1;}
         if(k==SDLK_ESCAPE){if(ov_mode==2)ov_settings_close();else ov_close();return 1;}
         if(k==SDLK_F1){if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);return 1;}
         switch(k){case SDLK_UP:ov_action(OV_UP);break;case SDLK_DOWN:ov_action(OV_DOWN);break;case SDLK_LEFT:ov_action(OV_LEFT);break;
         case SDLK_RIGHT:ov_action(OV_RIGHT);break;case SDLK_TAB:ov_action(OV_TAB);break;case SDLK_RETURN:case SDLK_KP_ENTER:case SDLK_SPACE:ov_action(OV_OK);break;
-        case SDLK_y:ov_action(OV_YES);break;case SDLK_n:ov_action(OV_NO);break;}
+        case SDLK_DELETE:ov_action(OV_CLEAR);break;case SDLK_y:ov_action(OV_YES);break;case SDLK_n:ov_action(OV_NO);break;}
         return 1;
     }
     if(e->type==SDL_KEYUP)return ov_mode!=0;
@@ -352,6 +413,9 @@ static int ov_event(const SDL_Event *e)
             if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);
             return 1;}
      }}
+    if(ov_mode==2&&ov_listen&&e->type==SDL_CONTROLLERBUTTONDOWN){      /* a key is wanted: B or Start cancels */
+        if(HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_B||HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_START)ov_listen_key(0x1B);
+        return 0;}
     if(ov_mode&&e->type==SDL_CONTROLLERBUTTONDOWN){
         switch(HITZ_PADBUTTON(*e)){case SDL_CONTROLLER_BUTTON_DPAD_UP:ov_action(OV_UP);break;case SDL_CONTROLLER_BUTTON_DPAD_DOWN:ov_action(OV_DOWN);break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT:ov_action(OV_LEFT);break;case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:ov_action(OV_RIGHT);break;

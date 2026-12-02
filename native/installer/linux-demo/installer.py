@@ -8,12 +8,19 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from disc import validate as validate_disc
 
 ROOT = Path(__file__).resolve().parent
+# nhl_ui_tk.py is beside this file in a package, and in linux/ in the source tree
+sys.path.append(str(ROOT.parents[2] / 'linux') if len(ROOT.parents) > 2 else str(ROOT))
+BG, BAR, FIELD, LINE = '#101b34', '#081022', '#050c1c', '#30769e'
+FG, MUTED, GOLD = '#ccdcea', '#7a96b2', '#f6e26a'
+BUTTON, BUTTON_HOT = '#1a5a90', '#2878b8'
+CRIMSON, CRIMSON_HOT, CRIMSON_EDGE = '#961634', '#be2448', '#ec8296'
 
 
 def sha(path):
@@ -140,32 +147,52 @@ def gui(backend=None):
     backend = backend or DemoBackend()
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
+    import nhl_ui_tk as ui
     root = tk.Tk()
     root.title('NHL Hitz Pro • Linux Setup' + (' Demo' if backend.is_demo else ' — ' + getattr(backend, 'version', 'Test')))
     root.geometry('880x600')
     root.minsize(880, 600)
     style = ttk.Style()
     style.theme_use('clam')
-    style.configure('TButton', padding=(16, 9))
-    style.configure('TCheckbutton', padding=8)
-    style.configure('TProgressbar', background='#f37a27')
-    sidebar = tk.Frame(root, bg='#101923', width=225)
+    # the game's menus' colours: navy pages, blue buttons, crimson for the next step, gold highlights
+    root.configure(bg=BG)
+    style.configure('.', background=BG, foreground=FG, fieldbackground=FIELD, bordercolor=LINE,
+                    lightcolor=LINE, darkcolor=LINE, troughcolor=FIELD, focuscolor=GOLD)
+    style.configure('TButton', padding=(16, 9), background=BUTTON, font=('DejaVu Sans', 10, 'bold'))
+    style.map('TButton', background=[('disabled', FIELD), ('active', BUTTON_HOT)], foreground=[('disabled', MUTED)])
+    style.configure('Next.TButton', background=CRIMSON, foreground=GOLD, bordercolor=CRIMSON_EDGE)
+    style.map('Next.TButton', background=[('disabled', FIELD), ('active', CRIMSON_HOT)],
+              foreground=[('disabled', MUTED)])
+    style.configure('TCheckbutton', padding=8, background=BG, indicatorbackground=FIELD, indicatorforeground=GOLD)
+    style.map('TCheckbutton', background=[('active', BG)], indicatorbackground=[('selected', CRIMSON)])
+    style.configure('TEntry', insertcolor=FG, padding=6)
+    style.configure('TProgressbar', background=CRIMSON_HOT, thickness=20)
+    sidebar = tk.Frame(root, bg=BG, width=260)
     sidebar.pack(side='left', fill='y')
     sidebar.pack_propagate(False)
     image = tk.PhotoImage(file=str(ROOT / 'icon.png'))
     image = image.subsample(max(1, (image.width() + 143) // 144))
     root.iconphoto(True, image)
-    tk.Label(sidebar, image=image, bg='#101923').pack(pady=(38, 20))
-    tk.Label(sidebar, text='NHL HITZ\nPRO', fg='white', bg='#101923',
-             font=('Sans', 25, 'bold'), justify='left').pack(anchor='w', padx=25)
-    tk.Label(sidebar, text='LINUX SETUP' + ('\n\nINSTALLER DEMO' if backend.is_demo else ''), fg='#ff9b51', bg='#101923',
-             font=('Sans', 11), justify='left').pack(anchor='w', padx=25, pady=25)
-    shell = tk.Frame(root, bg='#f5f6f8')
+    side_file = ROOT / 'side.png'
+    side = tk.PhotoImage(file=str(side_file)) if side_file.is_file() else image
+    tk.Label(sidebar, image=side, bg=BG, borderwidth=0).pack(anchor='n')
+    shell = tk.Frame(root, bg=BG)
     shell.pack(fill='both', expand=True)
-    body = tk.Frame(shell, bg='#f5f6f8', padx=28, pady=28)
-    body.pack(fill='both', expand=True)
-    bar = tk.Frame(shell, bg='#e7e9ed', padx=18, pady=14)
+    # the chrome title frame over each page
+    header = tk.Canvas(shell, height=88, bg=BG, highlightthickness=0)
+    header.pack(fill='x', side='top')
+    kit = ui.Kit(header)
+    title = ['']
+
+    def draw_header(event=None):
+        kit.clear()
+        kit.titlebar(14, 18, max(420, header.winfo_width() - 28), title[0], 19)
+
+    header.bind('<Configure>', draw_header)
+    bar = tk.Frame(shell, bg=BAR, padx=18, pady=14)
     bar.pack(fill='x', side='bottom')
+    body = tk.Frame(shell, bg=BG, padx=28, pady=14)
+    body.pack(fill='both', expand=True)
     step = 0
     busy = False
     destination = tk.StringVar(value=str(backend.default_folder))
@@ -181,7 +208,11 @@ def gui(backend=None):
     status = tk.StringVar()
 
     def label(text, size=11, bold=False):
-        tk.Label(body, text=text, bg='#f5f6f8', fg='#172537', justify='left',
+        if bold and size >= 21:                    # the page's heading goes in the title frame
+            title[0] = text.upper() + ('  (DEMO)' if backend.is_demo else '')
+            draw_header()
+            return
+        tk.Label(body, text=text, bg=BG, fg=FG, justify='left',
                  anchor='w', wraplength=535, font=('Sans', size, 'bold' if bold else 'normal')).pack(fill='x', pady=(0, 16))
 
     def close():
@@ -226,7 +257,7 @@ def gui(backend=None):
                     if backend.is_demo or not (usable(folder) if usable else backend.installed_game(folder)):
                         folder /= Path(backend.default_folder).name if backend.is_demo else 'NHL Hitz Pro'
                     destination.set(str(folder))
-            buttons = tk.Frame(body, bg='#f5f6f8')
+            buttons = tk.Frame(body, bg=BG)
             buttons.pack(fill='x')
             ttk.Button(buttons, text='Browse…', command=browse).pack(side='right')
             if getattr(backend, 'image_folder', None):
@@ -236,7 +267,7 @@ def gui(backend=None):
             label('Your copy of the game', 22, True)
             label('Select an Xbox disc image (.iso, .xiso) or an extracted folder containing default.xbe. Setup will verify the supported USA release before installing.')
             ttk.Entry(body, textvariable=source).pack(fill='x', pady=(0, 10))
-            choices = tk.Frame(body, bg='#f5f6f8')
+            choices = tk.Frame(body, bg=BG)
             choices.pack(fill='x', pady=(0, 16))
             def browse_iso():
                 selected = filedialog.askopenfilename(parent=root, title='Select NHL Hitz Pro Xbox disc image',
@@ -259,7 +290,7 @@ def gui(backend=None):
             ttk.Progressbar(body, mode='indeterminate').pack(fill='x', pady=20)
             bar_widget = body.winfo_children()[-1]
             bar_widget.start(12)
-            tk.Label(body, textvariable=status, bg='#f5f6f8', wraplength=535, anchor='w', justify='left').pack(fill='x')
+            tk.Label(body, textvariable=status, bg=BG, fg=FG, wraplength=535, anchor='w', justify='left').pack(fill='x')
             next_button.configure(state='disabled')
         elif step == 4:
             label('Installation options', 22, True)
@@ -290,7 +321,7 @@ def gui(backend=None):
             label('Installing…', 22, True)
             label('Import game data → Install program files → Add textures → Create shortcuts', 11)
             ttk.Progressbar(body, variable=progress, maximum=100).pack(fill='x', pady=20)
-            tk.Label(body, textvariable=status, bg='#f5f6f8', wraplength=535, anchor='w', justify='left').pack(fill='x')
+            tk.Label(body, textvariable=status, bg=BG, fg=FG, wraplength=535, anchor='w', justify='left').pack(fill='x')
             next_button.configure(state='disabled')
         else:
             label('You’re all set', 24, True)
@@ -428,7 +459,7 @@ def gui(backend=None):
     destination_value, textures_value, shortcut_value = '', False, False
     source_value = ''
     ttk.Button(bar, text='Close', command=close).pack(side='left')
-    next_button = ttk.Button(bar, text='Next →', command=advance)
+    next_button = ttk.Button(bar, text='Next →', command=advance, style='Next.TButton')
     next_button.pack(side='right')
     back = ttk.Button(bar, text='← Back', command=previous)
     back.pack(side='right', padx=8)

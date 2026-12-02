@@ -12,11 +12,50 @@ enum { GF_PRIM, GF_PROG, GF_ATTR, GF_BIG, GF_SPARSE, GF_BACKEND, GF_ZOFF, GF_STA
 static const char *const s_gf_name[GF_N] = { "prim", "prog", "attr", "big", "sparse", "backend", "zoff", "state" };
 
 static Nv2aGpuVs s_gvs;
-static uint8_t *s_gvs_blk;
+static uint8_t *s_gvs_blk;     /* this draw's block: in the back end's upload ring, or s_gvs_heap */
+static uint8_t *s_gvs_heap;
+static float s_gvs_imm[NV2A_VSH_INPUTS * 4];
+static uint32_t s_gvs_desc[16 * 4];
+/* Optional back-end hook (gl_gpu_vertex.inc): space for a block of up to `bytes`
+ * directly in the GPU upload ring, so the block is packed where the GPU reads it
+ * instead of being packed here and copied again (that copy was ~8% of the GL
+ * render thread). NULL when unavailable; the heap buffer is used then. */
+extern void *nv2a_gpuvs_ring_reserve(size_t bytes) __attribute__((weak));
+/* 1 if the back end still holds constants of generation `gen` in the upload chunk of `block` (then the block's
+ * own constant area is left unwritten); 3 KB of copying saved on ~75% of program draws. */
+extern int nv2a_gpuvs_const_shared(uint32_t gen, const void *block) __attribute__((weak));
+extern uint32_t g_nv2a_vsh_const_gen;
 static float *s_gvs_vout;
 static uint32_t s_gvs_vcount;
 static unsigned long s_gvs_vskipped;
 static unsigned long s_gvs_draws, s_gvs_verts, s_gvs_fb[GF_N], s_gvs_fb_verts;
+/* Sparse batches (a few indices spread over a big vertex buffer) used to fall back to the CPU interpreter,
+ * ~10% of the Linux render thread. Now only the vertices they use are gathered, packed per attribute, and the
+ * indices renumbered 0..u-1 (RECOMP_GPUVS_GATHER=0: old fallback). */
+static uint32_t s_gath_uniq[NV_MAX_INDICES], s_gath_map[NV_MAX_INDICES];
+static uint32_t s_gath_key[2 * NV_MAX_INDICES], s_gath_val[2 * NV_MAX_INDICES], s_gath_stamp[2 * NV_MAX_INDICES], s_gath_gen;
+static unsigned long s_gvs_gathered;
+static int gvs_gather_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_GPUVS_GATHER"); on = !e || atoi(e) != 0; }
+    return on;
+}
+/* Unique indices of the batch in first-use order; s_gath_map[i] = new index of s_gpu.idx[i]. Returns u. */
+static uint32_t gvs_gather_build(uint32_t n)
+{
+    uint32_t mask = 1, i, u = 0;
+    while (mask < 2 * n) mask <<= 1;
+    mask--;
+    if (++s_gath_gen == 0) { memset(s_gath_stamp, 0, sizeof s_gath_stamp); s_gath_gen = 1; }
+    for (i = 0; i < n; i++) {
+        uint32_t v = s_gpu.idx[i], h = (v * 2654435761u) & mask;
+        while (s_gath_stamp[h] == s_gath_gen && s_gath_key[h] != v) h = (h + 1) & mask;
+        if (s_gath_stamp[h] != s_gath_gen) { s_gath_stamp[h] = s_gath_gen; s_gath_key[h] = v; s_gath_val[h] = u; s_gath_uniq[u++] = v; }
+        s_gath_map[i] = s_gath_val[h];
+    }
+    return u;
+}
 static unsigned long s_gvs_vdraws, s_gvs_vverts, s_gvs_vbad_draws, s_gvs_vbad_comp;
 static double s_gvs_vmax_err;
 static unsigned long s_gffp_vdraws, s_gffp_vverts, s_gffp_vbad;
@@ -87,8 +126,8 @@ static void gvs_stats(void)
         return;
     for (i = 0; i < GF_N; i++)
         o += snprintf(fb + o, sizeof fb - (size_t)o, "%s=%lu ", s_gf_name[i], s_gvs_fb[i]);
-    fprintf(stderr, "[GPUVS] draws=%lu verts=%lu | cpu-fallback verts=%lu | fallback reasons: %s\n",
-            s_gvs_draws, s_gvs_verts, s_gvs_fb_verts, fb);
+    fprintf(stderr, "[GPUVS] draws=%lu verts=%lu gathered=%lu | cpu-fallback verts=%lu | fallback reasons: %s\n",
+            s_gvs_draws, s_gvs_verts, s_gvs_gathered, s_gvs_fb_verts, fb);
     if (s_gvs_vdraws)
         fprintf(stderr, "[GPUVS-VERIFY] draws=%lu verts=%lu mismatching draws=%lu components=%lu max err %.3g\n",
                 s_gvs_vdraws, s_gvs_vverts, s_gvs_vbad_draws, s_gvs_vbad_comp, s_gvs_vmax_err);
@@ -190,6 +229,8 @@ static int gvs_try_impl(void)
     uint32_t nseg = 0, nm = 0, segpos[NV2A_VSH_INPUTS];
     uint32_t attr_seg[NV2A_VSH_INPUTS];
     uint64_t copied = 0;
+    uint32_t gath_u = 0;            /* >0: sparse batch packed by gathering (see gvs_gather_build) */
+    const uint32_t *ix = s_gpu.idx; /* the indices written to the block */
     float *imm;
     uint32_t *desc;
     const float *c59;
@@ -244,8 +285,9 @@ static int gvs_try_impl(void)
     if (!ffp && c59[2] != 0.0f)
         return gvs_fail(GF_ZOFF, n);
 
-    if (!s_gvs_blk && !(s_gvs_blk = (uint8_t *)malloc(GVS_BLOCK_MAX)))
+    if (!s_gvs_heap && !(s_gvs_heap = (uint8_t *)malloc(GVS_BLOCK_MAX)))
         return gvs_fail(GF_BIG, n);
+    s_gvs_blk = s_gvs_heap;
     if (verify && !s_gvs_vout)
         s_gvs_vout = (float *)malloc(4096 * 29 * sizeof(float));
     {
@@ -263,8 +305,8 @@ static int gvs_try_impl(void)
         if (s_gpu.idx[i] > maxidx) maxidx = s_gpu.idx[i];
     }
     mem = (const uint8_t *)xbox_GetMemoryOffset();
-    imm = (float *)(s_gvs_blk + GVS_OFF_IMM);
-    desc = (uint32_t *)(s_gvs_blk + GVS_OFF_ATTR);
+    imm = s_gvs_imm;       /* copied into the block once it has a place (below) */
+    desc = s_gvs_desc;
     memset(desc, 0, 16 * 16);
     for (a = 0; a < NV2A_VSH_INPUTS; a++) {
         imm[a * 4 + 0] = imm[a * 4 + 1] = imm[a * 4 + 2] = 0.0f;
@@ -320,11 +362,50 @@ static int gvs_try_impl(void)
     }
     for (i = 0; i < nm; i++)
         copied += mseg[i].hi - mseg[i].lo;
-    if (copied > 32768u + 16u * (uint64_t)n)
-        return gvs_fail(GF_SPARSE, n);
+    if (copied > 32768u + 16u * (uint64_t)n) {
+        if (s_gpu.inline_active || !gvs_gather_on())
+            return gvs_fail(GF_SPARSE, n);
+        gath_u = gvs_gather_build(n);
+        copied = 0;
+        for (i = 0; i < nseg; i++)
+            copied += (uint64_t)gath_u * ((attr_elem_bytes(&s_gpu.attr[seg[i].attr]) + 3u) & ~3u);
+        ix = s_gath_map;
+    }
 
     ni = (nidx * 4u + 15u) & ~15u;
     pos = GVS_OFF_IDX + ni;
+    if (nv2a_gpuvs_ring_reserve) {
+        uint64_t bound = (uint64_t)pos;
+        uint8_t *ring;
+        if (gath_u)
+            bound += copied + 16u * nseg;
+        else
+            for (i = 0; i < nm; i++)
+                bound += mseg[i].hi - mseg[i].lo + 31u;
+        if (bound <= GVS_BLOCK_MAX && (ring = (uint8_t *)nv2a_gpuvs_ring_reserve((size_t)bound)) != NULL)
+            s_gvs_blk = ring;
+    }
+    if (gath_u) {
+        for (i = 0; i < nseg; i++) {
+            const VertexAttr *at = &s_gpu.attr[seg[i].attr];
+            uint32_t elem = attr_elem_bytes(at), gs = (elem + 3u) & ~3u, j, p = (pos + 15u) & ~15u;
+            uint8_t *d = s_gvs_blk + p;
+            const uint8_t *src = mem + at->offset;
+            a = seg[i].attr;
+            if ((uint64_t)p + (uint64_t)gath_u * gs > GVS_BLOCK_MAX)
+                return gvs_fail(GF_BIG, n);
+            for (j = 0; j < gath_u; j++, d += gs)
+                memcpy(d, src + (size_t)s_gath_uniq[j] * at->stride, elem);
+            desc[a * 4 + 0] = p;
+            desc[a * 4 + 1] = gs;
+            desc[a * 4 + 2] = at->type | (at->size < 4 ? at->size : 4u) << 8;
+            desc[a * 4 + 3] = 0;
+            pos = p + gath_u * gs;
+        }
+        nm = 0;                     /* no merged segments: the descriptors are set above */
+        s_gvs.verify = 0;           /* the CPU comparison reads the original indices */
+        s_gvs_gathered++;
+    }
     for (i = 0; i < nm; i++) {
         uint64_t len = mseg[i].hi - mseg[i].lo;
         uint32_t p = (pos + 15u) & ~15u;
@@ -335,7 +416,7 @@ static int gvs_try_impl(void)
         segpos[i] = p;
         pos = p + (uint32_t)len;
     }
-    for (a = 0; a < NV2A_VSH_INPUTS; a++) {
+    for (a = 0; !gath_u && a < NV2A_VSH_INPUTS; a++) {
         const VertexAttr *at = &s_gpu.attr[a];
         uint32_t m = attr_seg[a];
         if (m == 0xFFFFFFFFu)
@@ -345,8 +426,17 @@ static int gvs_try_impl(void)
         desc[a * 4 + 2] = at->type | (at->size < 4 ? at->size : 4u) << 8;
         desc[a * 4 + 3] = 0;
     }
+    memcpy(s_gvs_blk + GVS_OFF_ATTR, s_gvs_desc, sizeof s_gvs_desc);
+    memcpy(s_gvs_blk + GVS_OFF_IMM, s_gvs_imm, sizeof s_gvs_imm);
     if (ffp) gvs_ffp_pack(); /* fills its own constants; do not copy a table immediately overwritten */
-    else memcpy(s_gvs_blk + GVS_OFF_CONST, nv2a_vsh_constant(0), NV2A_VSH_CONSTANTS * 16u);
+    else {
+        s_gvs.const_gen = g_nv2a_vsh_const_gen;
+        s_gvs.const_src = nv2a_vsh_constant(0);
+        if (nv2a_gpuvs_const_shared && nv2a_gpuvs_const_shared(s_gvs.const_gen, s_gvs_blk))
+            s_gvs.const_shared = 1;
+        else
+            memcpy(s_gvs_blk + GVS_OFF_CONST, s_gvs.const_src, NV2A_VSH_CONSTANTS * 16u);
+    }
 
     /* triangle-list index array, in the CPU path's assembly order */
     ib = (uint32_t *)(s_gvs_blk + GVS_OFF_IDX);
@@ -354,25 +444,25 @@ static int gvs_try_impl(void)
         uint32_t o = 0;
         switch (s_gpu.prim) {
         case NV_PRIM_TRIANGLES:
-            for (i = 0; i + 2 < n; i += 3) { ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+1]; ib[o++] = s_gpu.idx[i+2]; }
+            for (i = 0; i + 2 < n; i += 3) { ib[o++] = ix[i]; ib[o++] = ix[i+1]; ib[o++] = ix[i+2]; }
             break;
         case NV_PRIM_TRIANGLE_STRIP:
-            for (i = 0; i + 2 < n; i++) { ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+1]; ib[o++] = s_gpu.idx[i+2]; }
+            for (i = 0; i + 2 < n; i++) { ib[o++] = ix[i]; ib[o++] = ix[i+1]; ib[o++] = ix[i+2]; }
             break;
         case NV_PRIM_TRIANGLE_FAN:
         case NV_PRIM_POLYGON:
-            for (i = 1; i + 1 < n; i++) { ib[o++] = s_gpu.idx[0]; ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+1]; }
+            for (i = 1; i + 1 < n; i++) { ib[o++] = ix[0]; ib[o++] = ix[i]; ib[o++] = ix[i+1]; }
             break;
         case NV_PRIM_QUADS:
             for (i = 0; i + 3 < n; i += 4) {
-                ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+1]; ib[o++] = s_gpu.idx[i+2];
-                ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+2]; ib[o++] = s_gpu.idx[i+3];
+                ib[o++] = ix[i]; ib[o++] = ix[i+1]; ib[o++] = ix[i+2];
+                ib[o++] = ix[i]; ib[o++] = ix[i+2]; ib[o++] = ix[i+3];
             }
             break;
         case NV_PRIM_QUAD_STRIP:
             for (i = 0; i + 3 < n; i += 2) {
-                ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+1]; ib[o++] = s_gpu.idx[i+3];
-                ib[o++] = s_gpu.idx[i]; ib[o++] = s_gpu.idx[i+3]; ib[o++] = s_gpu.idx[i+2];
+                ib[o++] = ix[i]; ib[o++] = ix[i+1]; ib[o++] = ix[i+3];
+                ib[o++] = ix[i]; ib[o++] = ix[i+3]; ib[o++] = ix[i+2];
             }
             break;
         default: break;

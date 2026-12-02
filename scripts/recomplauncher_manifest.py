@@ -46,11 +46,11 @@ def _linux_manifest():
         _setting('fullscreen', 'Fullscreen', 'display/fullscreen', toggle, 1),
         _setting('aspect', 'Aspect ratio', 'display/aspect',
                  [('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 0,
-                 'Widescreen shows more of the rink at the sides. The scoreboard and menus are stretched.'),
+                 'Widescreen shows more of the rink at the sides. Menus and the scoreboard keep their proportions.'),
         _setting('vsync', 'VSync', 'display/vsync', toggle, 1,
                  'On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates.'),
         _setting('frame-cap', 'Frame cap', 'display/frame_rate',
-                 [(f'{n} FPS', n) for n in (30, 60, 120, 144, 240)] + [('Unlimited', 0)], 60),
+                 [(f'{n} FPS', n) for n in (30, 60, 120, 144, 240)], 60),
         _setting('msaa', 'MSAA', 'display/msaa', [('Off', 1)] + [(f'{n}x', n) for n in (2, 4, 8)], 1),
         _setting('anisotropy', 'Anisotropic filtering', 'display/anisotropy',
                  [('Off', 1)] + [(f'{n}x', n) for n in (2, 4, 8, 16)], 1),
@@ -92,12 +92,12 @@ def _windows_manifest():
         _setting('fullscreen', 'Fullscreen', 'display/fullscreen', toggle, 1),
         _setting('aspect', 'Aspect ratio', 'display/aspect',
                  [('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 0,
-                 'Widescreen shows more of the rink at the sides. The scoreboard and menus are stretched.'),
+                 'Widescreen shows more of the rink at the sides. Menus and the scoreboard keep their proportions.'),
         _setting('stretch', 'Stretch image', 'display/stretch', [('Off (keeps shape)', 0), ('On (fills window)', 1)], 0),
         _setting('vsync', 'VSync', 'display/vsync', toggle, 1,
                  'On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates.'),
         _setting('frame-rate', 'Frame rate', 'display/frame_rate',
-                 [(f'{n} FPS', n) for n in (30, 60, 120, 144, 240, 360)], 60,
+                 [(f'{n} FPS', n) for n in (30, 60, 120, 144, 240)], 60,
                  '60 is the original. Higher rates run the game smoother; the intro movies always play at 60.'),
         _setting('msaa', 'Anti-aliasing', 'display/msaa', [('Off', 1)] + [(f'{n}x MSAA', n) for n in (2, 4, 8)], 1),
         _setting('anisotropy', 'Anisotropic filtering', 'display/anisotropy',
@@ -172,6 +172,11 @@ def main():
             if name == 'SDL3.dll' and not (args.build / name).exists():
                 continue                      # only the 64-bit build has it
             package.write(args.build / name, name)
+        # the shader starter list (native/installer/shader_keys.txt, grown by scripts/merge_shader_keys.py from
+        # players' logs; not committed): built in the background at start-up
+        keys = here / 'native' / 'installer' / 'shader_keys.txt'
+        if keys.is_file():
+            package.write(keys, 'shader_keys.txt')
         package.writestr('recomplauncher.json', text)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n')

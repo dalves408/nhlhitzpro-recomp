@@ -2462,7 +2462,7 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
  * the title does reads it back, so a float buffer per zeta offset is enough. */
 #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
 #define NV_ZBUF_H 1024
-static struct { uint32_t offset; float *z; } s_zbufs[4];
+static struct { uint32_t offset; float *z; int pend; float pv; } s_zbufs[4];   /* pend: a clear not yet written (lazy) */
 static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
 static int s_zbuf_next;
 
@@ -2480,8 +2480,15 @@ static float *zbuf_current(int create)
     size_t k;
 
     for (i = 0; i < 4; i++)
-        if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset)
+        if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset) {
+            if (s_zbufs[i].pend) {               /* apply a deferred clear on first real use */
+                float v = s_zbufs[i].pv;
+                for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
+                    s_zbufs[i].z[k] = v;
+                s_zbufs[i].pend = 0;
+            }
             return s_zbufs[i].z;
+        }
     if (!create)
         return NULL;
     i = s_zbuf_next++ & 3;
@@ -2490,18 +2497,30 @@ static float *zbuf_current(int create)
     if (!s_zbufs[i].z)
         return NULL;
     s_zbufs[i].offset = s_gpu.zeta_offset;
+    s_zbufs[i].pend = 0;
     for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
         s_zbufs[i].z[k] = 3.4e38f;
     return s_zbufs[i].z;
 }
 
+/* The CPU depth buffer is only read by the software rasteriser, which hardly
+ * runs while a GPU back end draws; filling 1280x1024 floats on every Z clear
+ * cost ~2% of the render thread. The clear is recorded and written on the
+ * buffer's next use instead (same contents whenever it is read). */
 static void zbuf_clear(void)
 {
-    float *z = zbuf_current(1), v = zclear_value();
-    size_t k;
-    if (z)
-        for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
-            z[k] = v;
+    float v = zclear_value();
+    int i, pass;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < 4; i++)
+            if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset) {
+                s_zbufs[i].pend = 1;            /* no fill now: zbuf_current() writes it */
+                s_zbufs[i].pv = v;
+                return;
+            }
+        if (pass == 0 && !zbuf_current(1))      /* first clear of this zeta: create it */
+            return;
+    }
 }
 
 static int depth_pass(float z, float stored)
@@ -4464,6 +4483,27 @@ static void flip_hold_report(void)
     h->held_ns = 0;
 }
 
+/* A run of TRANSFORM_CONSTANT words (0x0B80-0x0BFC, subchannel 0) as one block; see the
+ * Windows override (overrides/nv2a_pb_exec.c). Returns the words taken, 0 for the word path. */
+extern void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n);
+uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t n, int noninc)
+{
+    static int verbose = -1;
+    uint32_t k;
+    if (verbose < 0)
+        verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+    if (verbose || s_ftrace == 2 || !n || method < 0x0B80 || method >= 0x0C00)
+        return 0;
+    if (!noninc && method + 4u * n > 0x0C00u)
+        n = (0x0C00u - method) / 4u;
+    if (noninc)
+        s_reg[(method & 0x1FFCu) / 4] = words[n - 1];
+    else
+        for (k = 0; k < n; k++) s_reg[((method + 4u * k) & 0x1FFCu) / 4] = words[k];
+    nv2a_vsh_constant_words(words, n);
+    return n;
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     static int inited;
@@ -4481,6 +4521,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
      * held 0xFF000000 at times, which put the write outside guest memory). */
     if (subch == 0 && method == 0x1D70 && s_sem_va) {
+        { extern volatile uint32_t g_nv2a_walk_gen; g_nv2a_walk_gen++; }   /* a sync point: texture memo ends */
         nv2a_gpu_flush_pending();
         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         *(volatile uint32_t *)(mem + s_sem_va) = param;
