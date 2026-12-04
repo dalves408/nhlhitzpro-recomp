@@ -69,7 +69,7 @@ The Windows installer is not code-signed, so Windows SmartScreen may warn the fi
 | Graphics | Any Direct3D 11 GPU from the last decade | OpenGL 3.3 or newer (4.3 is much faster), Mesa or NVIDIA driver |
 | CPU | Multi-core (the game's vertex work and audio run on the CPU) | Same |
 | Disk | About 2 GB, plus about 5 GB for the optional hi-res texture pack | Same |
-| Game | Your own **NHL Hitz Pro (USA)** disc, as an `.iso` / `.xiso` image or a folder with `default.xbe` | Same |
+| Game | Your own **NHL Hitz Pro (USA)** disc, as an `.iso` / `.xiso` image or a folder with `default.xbe` (other regions are not supported) | Same |
 
 On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows game asks for the faster one.
 
@@ -169,17 +169,9 @@ The pack lives in `<install folder>\texture_pack`; pictures placed in `<install 
 
 </details>
 
-## Logs and known issues
+## Logs
 
 Every run writes `data/logs/play.log` in the install folder, with the version, system details, the game's messages and any crash; the previous run is kept as `play.previous.log`. If something goes wrong, attach that file to a [bug report](https://github.com/dalves408/nhlhitzpro-recomp/issues).
-
-**Known issues**
-
-- The first time through a new part of the game, a short stutter can appear while a shader is built. It does not return once it is cached.
-- Some visual details differ from the original console: the entrance tunnel haze, the ice and jersey look, and skate-wear textures on the ice.
-- On rare starts the screen stays black after the intro; close the game and start it again.
-- A winning-team replay has been seen once not drawing correctly (no crash); it is being looked into.
-- Only the USA release is supported. The disc check refuses any other region or revision.
 
 ## Building from source
 
