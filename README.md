@@ -1,68 +1,56 @@
-# NHL Hitz Pro for PC
+<p align="center">
+  <img src="docs/images/store/header.png" alt="NHL Hitz Pro for PC: PC recompilation, native on Windows and Linux" width="100%">
+</p>
 
-A native Windows (and Linux) build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. It plays the intro movies, menus, team select and full matches at 60 fps on a current PC.
+<p align="center">
+  <a href="https://github.com/dalves408/nhlhitzpro-recomp/releases/latest"><img src="https://img.shields.io/github/v/release/dalves408/nhlhitzpro-recomp?label=release&color=1e5aa8" alt="Latest release"></a>
+  <a href="https://github.com/dalves408/nhlhitzpro-recomp/releases"><img src="https://img.shields.io/github/downloads/dalves408/nhlhitzpro-recomp/total?color=1e5aa8" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-1e5aa8" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Linux-x86--64%20AppImage-1e5aa8" alt="Linux AppImage">
+</p>
 
-This project contains **no game content**. You need your own copy of the Xbox disc.
+<p align="center">
+  <a href="https://recomplauncher.com/game/nhlhitzpro-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="48"></picture></a>
+  <a href="https://decompbuddy.com/games"><img src="https://decompbuddy.com/badge.svg" alt="Listed on Decomp Buddy" height="48"></a>
+</p>
 
-<a href="https://recomplauncher.com/game/nhlhitzpro-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="48"></picture></a>
-[![Listed on Decomp Buddy](https://decompbuddy.com/badge.svg)](https://decompbuddy.com/games)
+A native Windows and Linux build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. The intro movies, menus, team select and full matches all play, in widescreen, at up to 5x the Xbox's resolution and up to 240 fps.
 
-## Playing
+> [!IMPORTANT]
+> This project contains **no game content**. You need your own copy of the **NHL Hitz Pro (USA)** Xbox disc.
 
-**Requirements**
+## Screenshots
 
-- Windows 10 or 11, 64-bit
-- A GPU with Direct3D 11 support (any from the last decade)
-- A multi-core CPU (the game's vertex work and audio run on the CPU)
-- On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the game asks Windows for the faster one
-- About 2 GB of free disk space (plus about 5 GB for the optional hi-res texture pack)
-- Your own **NHL Hitz Pro (USA)** disc, as an `.iso` / `.xiso` image or as a folder with the game's files (the folder that holds `default.xbe`)
+<table>
+  <tr>
+    <td><img src="docs/images/screenshots/faceoff.jpg" alt="A faceoff seen from above, in 16:9 widescreen"></td>
+    <td><img src="docs/images/screenshots/open-ice.jpg" alt="Open play at centre ice"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/screenshots/loading.jpg" alt="The matchup screen before a game"></td>
+    <td><img src="docs/images/screenshots/title.jpg" alt="The title screen"></td>
+  </tr>
+</table>
 
-**Install**
+<sub>Windows, 1920x1080, Render Scale 3x, Aspect Ratio Auto (16:9), hi-res texture pack on. The matches are the game's own attract-mode demo.</sub>
 
-1. Run `NHLHitzPro-Setup-1.1.2.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead. You can change the folder either way.
-2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
-3. Optionally tick the **hi-res texture pack** task to add the 4x texture pack (see below). It is off by default.
-4. Start **NHL Hitz Pro** from the Start menu.
+## Download
 
-If the game is already installed, Setup says so and shows the installed version and the new one. A different version only updates the program files after you confirm (no disc needed, game files and saves kept); the same version offers Repair or Quit.
+Get the files from the [latest release](https://github.com/dalves408/nhlhitzpro-recomp/releases/latest).
 
-**Portable:** everything is in the install folder. Saves, settings, the keymap, the shader cache and any debug logs are in its `data` folder, so you can copy, move or back up the game by copying the one folder. There is no uninstaller and nothing in Windows' Installed Apps: to remove the game, delete the folder (and the Start menu and desktop shortcuts, if you made them). The first time 1.1.0 starts, saves and settings that an older version kept in `%LOCALAPPDATA%\NHLHitzPro` are moved into `data` (the newer copy of a file wins; an older duplicate goes to `data\old-appdata-backup`). If the install folder cannot be written to (for example under Program Files), the game falls back to `%LOCALAPPDATA%\NHLHitzPro`.
-
-**Controls**
-
-| | Controller | Keyboard |
+| | File | What it is |
 |---|---|---|
-| Start | Start | Enter |
-| A / B / X / Y | A / B / X / Y | Z / X / C / V |
-| Move, D-pad | Left stick, D-pad | W A S D, arrow keys |
-| Fullscreen / window | | F11 or Alt+Enter (starts fullscreen; the last mode is remembered) |
-| Pause and quit | | Esc pauses the game and asks to quit: Yes (Y or Enter) or No (N or Esc, resumes) |
+| **Windows** | `NHLHitzPro-Setup-1.1.2.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
+| | `NHLHitzPro-v1.1.2-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
+| **Linux** | `NHLHitzPro-1.1.2-linux-Standalone.AppImage` | The whole game in one file, with its own Setup |
+| | `NHLHitzPro-1.1.2-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
 
-Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to quit?"; choosing No resumes exactly where you left off. The game starts in borderless fullscreen and remembers the last mode you used.
-
-Controllers work without setup, up to four for the four-player game: they can be plugged in or removed while the game runs, and controller N is player N. Every controller (Xbox 360, Xbox One and Series, PlayStation DualShock 4 and DualSense, Nintendo Switch and most other pads) is read through SDL3 (`SDL3.dll` is installed beside the game); there is no separate XInput path any more. A pad keeps its player number while it stays plugged in, and a new pad takes the next free one. Rumble works on all of them. The keyboard is an extra input for player 1. The picture takes the shape closest to your screen (4:3, 16:9, 16:10 or 21:9) unless you choose another **Aspect Ratio** (below); if the shapes differ it is centred with black bars.
-
-**Settings menu (F1, or hold Back and press Start on controller 1):** pauses the game and lets you change the **Render Scale** (one multiplier for all of the game's drawing: 1x is the Xbox's native 640x480, up to 5x, 3200x2400), fullscreen, **Aspect Ratio** (Auto, the default, picks the shape closest to your screen; or 4:3 original, 16:9, 16:10 or 21:9: the 3D view gets wider while menus and the HUD keep their proportions), **Stretch image** (off keeps the chosen shape; on fills the window, stretched), **VSync** (on by default: it keeps a fast camera pan smooth; turn it off to measure frame rates), **Frame Rate** (30, 60, 120, 144 or 240 fps; the intro movies always run at 60), anti-aliasing (2x, 4x or 8x MSAA) and anisotropic filtering. Use the keyboard (Up/Down, Left/Right, Enter, Esc) or controller 1 (D-pad or left stick, A to confirm, B or Start to close); the mouse and the other controllers do nothing while it is open. Changes are saved automatically in `data\settings.ini` in the install folder. Esc still opens the quit prompt.
-
-**Settings program:** run **NHL Hitz Pro Settings** (`config.exe`, in the install folder and the Start menu) to set things before you start the game. Its **Video** tab, shown first, has the same options as the F1 menu (render scale, fullscreen, aspect ratio, stretch image, VSync, frame rate, anti-aliasing, anisotropic filter). Its **Controls** tab remaps the keyboard.
-
-**Changing the keyboard keys** (Controls tab): pick an action, click Change key and press the key you want; each action also has an alternate key. Save applies the keys the next time the game starts, and Reset to defaults brings the original layout back. Esc, F11 and Alt+Enter are used by the game itself and can't be assigned. The choices are stored in `data\keymap.ini` in the install folder.
-
-**Hi-res texture pack (optional, Revision 2):** 6,287 textures redrawn at 4x resolution as BC7 DDS files: the ice, boards and glass, team logos, jerseys and numbers, faces and more. It needs game version 1.0.9 or newer. It is a separate add-on on the [textures-2](https://github.com/dalves408/nhlhitzpro-recomp/releases/tag/textures-2) release: a small `NHLHitzPro-HiRes-Textures-2-Setup.exe` plus two data files, `texture-01.bin` (about 1 GB) and `texture-02.bin` (about 1.6 GB); it takes about 5 GB on disk once installed. The game installer's hi-res texture task installs it, or you can run the add-on on its own after the game is installed. For an offline install, put both `.bin` files in the same folder as Setup; otherwise Setup downloads any missing part (it resumes, and checks each part's size and SHA-256 before use). A Revision 1 pack is cleaned up after Revision 2 is installed. The pack lives in `<install folder>\texture_pack`; pictures placed in `<install folder>\data\texture_pack` override the same texture. A replacement picture is matched by the first 16 hex characters of its file name (a hash of the original texture's pixels) and can be a DDS (BC1, BC2, BC3, BC7 or uncompressed), PNG or BMP of any size. The settings program's **Textures** tab has a master switch and one checkbox per kind (greyed out with a download button when no pack is installed), and the F1 menu has a **Hi-res textures** line that turns the whole pack on or off while you play. The 4x pictures are only used at **Render Scale 2x or higher**; at 1x (native) the switch is dark and the original textures are shown.
-
-**Logs:** every run writes `data\logs\play.log` (Windows) or `data/logs/play.log` (Linux) in the install folder, with the version, system details, the game's messages and any crash; the previous run is kept as `play.previous.log`. If something goes wrong, attach that file to a bug report.
-
-**RecompLauncher:** the release also has `NHLHitzPro-v1.1.2-Windows-x64.zip` for [RecompLauncher](https://recomplauncher.com) (Level 3): it picks your disc image, imports the game files (`nhl_import.exe --prepare`) and shows the video settings. When RecompLauncher starts the game in Big Picture mode, the game runs in borderless fullscreen; in desktop mode it uses your saved setting. The normal installer is for everyone else. See `native/RECOMPLAUNCHER.md`.
-
-**Linux:** version 1.1.2 has a Linux release too (x86-64, OpenGL; same version number as Windows). It is one file, `NHLHitzPro-1.1.2-linux-Standalone.AppImage` (about 21 MB), and it runs on its own: it carries its own Python and Tk, 7-Zip, SDL3 and the libraries it needs, so nothing has to be installed from your distribution except the graphics driver (and FUSE, which every AppImage needs; without it start the file with `APPIMAGE_EXTRACT_AND_RUN=1`). Make it executable (`chmod +x`) and run it: a Setup window suggests `~/Games/NHL Hitz Pro`; type or browse to another folder, or press "Use this AppImage's folder", then pick your NHL Hitz Pro (USA) disc image or game folder and, if you want, the Revision 2 texture pack. The game goes into the folder you chose together with a copy of the AppImage, `texture_pack` and a `data` folder (saves, settings, logs), so that folder is the whole game; open the AppImage in it to play (an application-menu entry is optional). There are no launcher scripts. `--settings` opens the settings app and `--setup` opens Setup again. There is also a tar.gz (the AppImage and `recomplauncher.json`) for [RecompLauncher](https://recomplauncher.com). The Linux player uses SDL3, so Xbox, PlayStation, Switch and most other controllers work, can be plugged in while the game runs, and rumble. Hold Back (Share) and press Start (Options) opens the settings menu there too; the mouse pointer is hidden over the game. If Steam is running with Steam Input on, it can take a controller away from the game: turn Steam Input off for that controller, or close Steam.
-
-The Linux game is portable too: saves, settings and logs are in the `data` folder beside the AppImage (older files from `~/.local/share/nhlhitzpro` are moved there on the first start), and there is no uninstaller; delete the folder to remove the game. It writes a log of every run to `data/logs/play.log`; the run before it is kept as `play.previous.log`. If the game stops or does not start, run it from a terminal: it prints the log path and the last lines of the log. Please attach `play.log` when reporting a problem.
+The Windows installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
 **Other ways to install**
 
-- **[Decomp Buddy](https://decompbuddy.com/games):** lists NHL Hitz Pro and sets it up from your own disc. It downloads the same Setup (Windows) or Standalone AppImage (Linux) described above.
-- **[RecompLauncher](https://recomplauncher.com/game/nhlhitzpro-recomp):** uses the `Windows-x64.zip` and `Linux-x64.tar.gz` downloads (see above).
+- **[Decomp Buddy](https://decompbuddy.com/games):** lists NHL Hitz Pro and sets it up from your own disc. It downloads the same Setup (Windows) or Standalone AppImage (Linux).
+- **[RecompLauncher](https://recomplauncher.com/game/nhlhitzpro-recomp):** uses the Windows ZIP and the Linux tar.gz.
 - **Arch Linux (AUR):** a community package, [`nhl-hitz-pro-bin`](https://aur.archlinux.org/packages/nhl-hitz-pro-bin), kept by a player (thanks, sxdot). It is not made by this project; report packaging problems to its AUR page.
 
   ```sh
@@ -73,13 +61,125 @@ The Linux game is portable too: saves, settings and logs are in the `data` folde
 
   Then run `nhl-hitz-pro`; the first start asks for your disc and keeps the game in `~/Games/NHL Hitz Pro`.
 
+## Requirements
+
+| | Windows | Linux |
+|---|---|---|
+| System | Windows 10 or 11, 64-bit | x86-64 with FUSE (any current distribution) |
+| Graphics | Any Direct3D 11 GPU from the last decade | OpenGL 3.3 or newer (4.3 is much faster), Mesa or NVIDIA driver |
+| CPU | Multi-core (the game's vertex work and audio run on the CPU) | Same |
+| Disk | About 2 GB, plus about 5 GB for the optional hi-res texture pack | Same |
+| Game | Your own **NHL Hitz Pro (USA)** disc, as an `.iso` / `.xiso` image or a folder with `default.xbe` | Same |
+
+On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows game asks for the faster one.
+
+## Installing
+
+**Windows**
+
+1. Run `NHLHitzPro-Setup-1.1.2.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
+2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
+3. Optionally tick the **hi-res texture pack** task (off by default; see below).
+4. Start **NHL Hitz Pro** from the Start menu.
+
+If the game is already installed, Setup shows the installed version and the new one. A different version only updates the program files after you confirm (no disc needed, game files and saves kept); the same version offers Repair or Quit.
+
+The first start shows a short **Preparing Shaders** screen while the shaders the game is known to need are built, so the intro doesn't stutter. Esc or B skips it; later starts don't show it.
+
+**Linux**
+
+Make the AppImage executable (`chmod +x`) and run it. Setup suggests `~/Games/NHL Hitz Pro` (type or browse to another folder, or press "Use this AppImage's folder"), then asks for your disc image or game folder and, if you want, the hi-res texture pack. That folder then holds the whole game: a copy of the AppImage, `texture_pack` and a `data` folder. Open the AppImage in it to play; `--settings` opens the settings app and `--setup` opens Setup again.
+
+<details>
+<summary><b>More about the Linux build</b></summary>
+
+The AppImage (about 21 MB) carries its own Python and Tk, 7-Zip, SDL3 and the libraries it needs, so nothing has to be installed from your distribution except the graphics driver and FUSE, which every AppImage needs (without it, start the file with `APPIMAGE_EXTRACT_AND_RUN=1`). There are no launcher scripts; an application-menu entry is optional.
+
+Controllers go through SDL3, so Xbox, PlayStation, Switch and most other pads work, can be plugged in while the game runs, and rumble. Holding Back (Share) and pressing Start (Options) opens the settings menu; the mouse pointer is hidden over the game. If Steam is running with Steam Input on, it can take a controller away from the game: turn Steam Input off for that controller, or close Steam.
+
+Saves, settings and logs are in the `data` folder beside the AppImage (older files from `~/.local/share/nhlhitzpro` are moved there on the first start). If the game stops or doesn't start, run it from a terminal: it prints the log path and the last lines of the log.
+
+</details>
+
+<details>
+<summary><b>Portable install folder</b></summary>
+
+Everything is in the install folder. Saves, settings, the keymap, the shader cache and logs are in its `data` folder, so you can copy, move or back up the game by copying that one folder. There is no uninstaller and nothing in Windows' Installed Apps: to remove the game, delete the folder (and the Start menu and desktop shortcuts, if you made them).
+
+The first time 1.1.0 or newer starts, saves and settings that an older version kept in `%LOCALAPPDATA%\NHLHitzPro` are moved into `data` (the newer copy of a file wins; an older duplicate goes to `data\old-appdata-backup`). If the install folder can't be written to (for example under Program Files), the game falls back to `%LOCALAPPDATA%\NHLHitzPro`.
+
+</details>
+
+## Controls
+
+| | Controller | Keyboard |
+|---|---|---|
+| Start | Start | Enter |
+| A / B / X / Y | A / B / X / Y | Z / X / C / V |
+| Move, D-pad | Left stick, D-pad | W A S D, arrow keys |
+| Settings menu | Hold Back, press Start | F1 |
+| Fullscreen / window | | F11 or Alt+Enter |
+| Pause and quit | | Esc |
+
+Up to four controllers work without setup for the four-player game: Xbox 360, Xbox One and Series, PlayStation DualShock 4 and DualSense, Nintendo Switch and most other pads, all through SDL3. They can be plugged in or removed while the game runs, controller N is player N, a pad keeps its player number while it stays plugged in, and rumble works on all of them. The keyboard is an extra input for player 1.
+
+Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to quit?"; No resumes exactly where you left off. The game starts in borderless fullscreen and remembers the last mode you used.
+
+## Settings
+
+Press **F1** (or hold Back and press Start on controller 1) at any time. The game pauses and the settings menu opens; changes apply at once and are saved in `data\settings.ini`.
+
+<table>
+  <tr>
+    <td><img src="docs/images/screenshots/settings-video.jpg" alt="The F1 settings menu, Video page"></td>
+    <td><img src="docs/images/screenshots/settings-controls.jpg" alt="The F1 settings menu, Controls page"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Video</b></td>
+    <td align="center"><b>Controls</b> (Tab switches pages)</td>
+  </tr>
+</table>
+
+| Setting | Choices |
+|---|---|
+| **Render Scale** | 1x (the Xbox's native 640x480) up to 5x (3200x2400), one multiplier for all of the game's drawing |
+| **Fullscreen** | On / off |
+| **Aspect Ratio** | **Auto** (default: the shape closest to your screen), 4:3 original, 16:9, 16:10 or 21:9. The 3D view gets wider; menus and the HUD keep their proportions. If the shapes differ, the picture is centred with black bars |
+| **Stretch image** | Off keeps the chosen shape; on fills the window, stretched |
+| **VSync** | On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates |
+| **Frame Rate** | 30, 60, 120, 144 or 240 fps (the intro movies always run at 60) |
+| **Anti-aliasing** | Off, 2x, 4x or 8x MSAA |
+| **Anisotropic filter** | Off up to 16x |
+| **Hi-res textures** | Turns the texture pack on or off while you play |
+
+Use the keyboard (Up/Down, Left/Right, Enter, Esc) or controller 1 (D-pad or left stick, A to confirm, B or Start to close); the mouse and the other controllers do nothing while it is open.
+
+**Settings program:** **NHL Hitz Pro Settings** (`config.exe`, in the install folder and the Start menu) sets the same video options before the game starts. Its **Controls** tab remaps the keyboard: pick an action, click Change key and press the key you want; each action also has an alternate key. Save applies the keys the next time the game starts, and Reset to defaults brings the original layout back. Esc, F11 and Alt+Enter are used by the game itself and can't be assigned. The choices are stored in `data\keymap.ini`.
+
+## Hi-res texture pack
+
+An optional add-on (Revision 2): 6,287 textures redrawn at 4x resolution as BC7 DDS files, including the ice, boards and glass, team logos, jerseys and numbers, and faces. It is on the [textures-2](https://github.com/dalves408/nhlhitzpro-recomp/releases/tag/textures-2) release and takes about 5 GB once installed. The Windows installer's hi-res texture task and the Linux Setup install it, or run the add-on on its own after the game is installed. The 4x pictures are used at **Render Scale 2x or higher**.
+
+<details>
+<summary><b>Texture pack details</b></summary>
+
+It needs game version 1.0.9 or newer. The add-on is a small `NHLHitzPro-HiRes-Textures-2-Setup.exe` plus two data files, `texture-01.bin` (about 1 GB) and `texture-02.bin` (about 1.6 GB). For an offline install, put both `.bin` files in the same folder as Setup; otherwise Setup downloads any missing part (it resumes, and checks each part's size and SHA-256 before use). A Revision 1 pack is cleaned up after Revision 2 is installed.
+
+The pack lives in `<install folder>\texture_pack`; pictures placed in `<install folder>\data\texture_pack` override the same texture. A replacement picture is matched by the first 16 hex characters of its file name (a hash of the original texture's pixels) and can be a DDS (BC1, BC2, BC3, BC7 or uncompressed), PNG or BMP of any size. The settings program's **Textures** tab has a master switch and one checkbox per kind (greyed out with a download button when no pack is installed). At Render Scale 1x the switch is dark and the original textures are shown.
+
+</details>
+
+## Logs and known issues
+
+Every run writes `data/logs/play.log` in the install folder, with the version, system details, the game's messages and any crash; the previous run is kept as `play.previous.log`. If something goes wrong, attach that file to a [bug report](https://github.com/dalves408/nhlhitzpro-recomp/issues).
+
 **Known issues**
 
-- The first time through a new part of the game, a short stutter can appear while shaders are built. It does not return once they are cached.
+- The first time through a new part of the game, a short stutter can appear while a shader is built. It does not return once it is cached.
 - Some visual details differ from the original console: the entrance tunnel haze, the ice and jersey look, and skate-wear textures on the ice.
 - On rare starts the screen stays black after the intro; close the game and start it again.
 - A winning-team replay has been seen once not drawing correctly (no crash); it is being looked into.
-- Only the USA release is supported. The disc check will refuse any other region or revision.
+- Only the USA release is supported. The disc check refuses any other region or revision.
 
 ## Building from source
 
@@ -109,11 +209,12 @@ cmake -S native -B native/build-release -DNHL_RELEASE=ON
 cmake --build native/build-release --config Release --target nhl_hitz_pro_recomp nhl_import
 ```
 
-The installer script is `native/installer/nhl_hitz_pro.iss` (Inno Setup); `scripts/recomplauncher_manifest.py` builds the RecompLauncher ZIP. `native/installer/gen_manifest.py` regenerates the list of disc files and the `default.xbe` hash it checks. The texture pack add-on is built from `native/installer/nhl_hitz_pro_textures.iss`; `gen_pack_manifest.py` writes the pack's file list (`manifest.txt`) and the release data (`pack_release.iss`: file name, size, SHA-256 and download address) that the game installer checks.
+<details>
+<summary><b>Packaging, debug builds and branches</b></summary>
 
-## Debug builds and other branches
+The installer script is `native/installer/nhl_hitz_pro.iss` (Inno Setup); `scripts/recomplauncher_manifest.py` builds the RecompLauncher ZIP (see `native/RECOMPLAUNCHER.md`). `native/installer/gen_manifest.py` regenerates the list of disc files and the `default.xbe` hash it checks. The texture pack add-on is built from `native/installer/nhl_hitz_pro_textures.iss`; `gen_pack_manifest.py` writes the pack's file list (`manifest.txt`) and the release data (`pack_release.iss`: file name, size, SHA-256 and download address) that the game installer checks. `scripts/make_wizard_art.py` and `scripts/make_store_art.py` draw the installer pictures and the art in `docs/images/store/`.
 
-A normal release writes no log. When a problem has to be tracked down on someone else's PC, a separate **debug build** of the same game is made: it logs to the install folder's `data\debug`, writes a crash dump and zips it to the Desktop, and the player can press **DEL** to mark a graphical glitch (screenshots, a dump and the log are zipped when the game is closed). It is never part of a release; see `native/DEBUG-BUILD.md`.
+A normal release writes only `play.log`. When a problem has to be tracked down on someone else's PC, a separate **debug build** of the same game is made: it logs to the install folder's `data\debug`, writes a crash dump and zips it to the Desktop, and the player can press **DEL** to mark a graphical glitch (screenshots, a dump and the log are zipped when the game is closed). It is never part of a release; see `native/DEBUG-BUILD.md`.
 
 Work that is not part of the releases lives on its own branches:
 
@@ -122,21 +223,25 @@ Work that is not part of the releases lives on its own branches:
 | `winxp` | A Direct3D 9 / 32-bit port for Windows 7 and XP (test builds only, not released; see `native/DX9-PLAN.md`) |
 | `debug-kit` | `xrdbg`, the debug kit above made reusable for other statically recompiled Xbox games (`README.md` and `CUSTOMIZING.md` on that branch) |
 
+</details>
+
 ## How it works
 
 1. `scripts/prepare.py` drives the xboxrecomp pipeline over `default.xbe`: parse, disassemble, identify functions, recover calling conventions, lift to C.
 2. `scripts/tool_runner.py` wraps each stage and injects this game's hooks while the code is lifted.
-3. `native/` is the Windows CMake project. It links the generated C with the toolkit's runtime (kernel, emulated NV2A GPU, audio, input, file system) and adds a Direct3D 11 back end (`native/src/backend_d3d11.c`).
+3. `native/` is the CMake project. It links the generated C with the toolkit's runtime (kernel, emulated NV2A GPU, audio, input, file system) and adds a Direct3D 11 back end on Windows (`native/src/backend_d3d11.c`) and an OpenGL back end on Linux (`native/src/backend_gl.c`).
 
 | Path | Contents |
 |---|---|
-| `scripts/` | Pipeline driver and lift-time hooks |
-| `native/` | CMake project, startup code, the D3D11 back end, project overrides of toolkit files (`native/overrides/`) |
-| `native/installer/` | Disc import tool and installer script |
-| `native/config/` | `config.exe`, the settings program (keyboard remapper) |
+| `scripts/` | Pipeline driver, lift-time hooks, packaging and art scripts |
+| `native/` | CMake project, startup code, the D3D11 and OpenGL back ends, project overrides of toolkit files (`native/overrides/`) |
+| `native/installer/` | Disc import tool and installer scripts |
+| `native/config/` | `config.exe`, the settings program |
+| `linux/` | Linux Setup and settings app |
+| `docs/images/` | README screenshots and store art |
 | `tools/xboxrecomp/` | The toolkit, a git submodule pinned to the tested commit |
 
 ## Credits and legal
 
 - [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by sp00nz and contributors (MIT; some runtime parts LGPL-2.1, see its NOTICE). Some files in `native/overrides/` are modified copies of its files (xemu-derived parts are LGPL-2.1).
-- NHL Hitz Pro is © Midway. This project is not affiliated with or endorsed by Midway, the NHL or the NHLPA, and distributes none of their content.
+- NHL Hitz Pro is © Midway. This project is not affiliated with or endorsed by Midway, the NHL or the NHLPA, and distributes none of their content. The screenshots show the game running from a user's own disc; the names and logos in them belong to their owners. The banner, icon and installer art were made for this project.
