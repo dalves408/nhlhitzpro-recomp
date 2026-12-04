@@ -21,6 +21,16 @@ static uint32_t s_gvs_desc[16 * 4];
  * of packed here and copied into the record (that copy was ~10% of the executor). NULL when
  * unavailable; the heap buffer is used then. Set by the back end (nv2a_gpuvs_ring_reserve_hook). */
 void *(*nv2a_gpuvs_ring_reserve_hook)(size_t bytes);
+/* Constants left out (as on Linux, nv2a_gvs_exec.inc there): when no constant was written since the last program
+ * block that reached the graphics thread (g_nv2a_vsh_const_gen unchanged), this block's 3 KB constant table is not
+ * packed; the graphics thread keeps the last table it was sent and draws with that. Only with the graphics thread
+ * (its records are replayed in order, every one of them); ab_draw counts the program blocks it queues
+ * (nv2a_gvs_queued), so a block that never got there resets it. RECOMP_GVS_CONST_SHARE=0 turns it off. */
+extern uint32_t g_nv2a_vsh_const_gen;
+volatile uint32_t nv2a_gvs_queued;
+static uint32_t s_cs_gen;
+static int s_cs_valid, s_cs_on = -1;
+unsigned long nv2a_gvs_const_shared_n, nv2a_gvs_const_sent_n;
 static float *s_gvs_vout;
 static unsigned long s_gvs_draws, s_gvs_verts, s_gvs_fb[GF_N], s_gvs_fb_verts;
 static unsigned long s_gvs_vdraws, s_gvs_vverts, s_gvs_vbad_draws, s_gvs_vbad_comp;
@@ -264,7 +274,14 @@ static int gvs_try(void)
     }
     memcpy(s_gvs_blk + GVS_OFF_ATTR, s_gvs_desc, sizeof s_gvs_desc);
     memcpy(s_gvs_blk + GVS_OFF_IMM, s_gvs_imm, sizeof s_gvs_imm);
-    memcpy(s_gvs_blk + GVS_OFF_CONST, nv2a_vsh_constant(0), NV2A_VSH_CONSTANTS * 16u);   /* one contiguous table */
+    if (s_cs_on < 0) { const char *e = getenv("RECOMP_GVS_CONST_SHARE"); s_cs_on = !(e && e[0] == '0'); }
+    s_gvs.const_gen = g_nv2a_vsh_const_gen;
+    s_gvs.const_shared = s_cs_on && nv2a_gpuvs_ring_reserve_hook && s_cs_valid && s_cs_gen == s_gvs.const_gen && !s_gvs.verify;
+    if (s_gvs.const_shared) nv2a_gvs_const_shared_n++;
+    else {
+        memcpy(s_gvs_blk + GVS_OFF_CONST, nv2a_vsh_constant(0), NV2A_VSH_CONSTANTS * 16u);   /* one contiguous table */
+        nv2a_gvs_const_sent_n++;
+    }
 
     /* triangle-list index array, in the CPU path's assembly order */
     ib = (uint32_t *)(s_gvs_blk + GVS_OFF_IDX);
@@ -354,7 +371,12 @@ static int gvs_try(void)
     }
     s_bkind = 1;
     s_pbx_gvs = &s_gvs;
-    backend_flush_gvs(nidx);
+    {
+        uint32_t q0 = nv2a_gvs_queued;
+        backend_flush_gvs(nidx);
+        if (nv2a_gvs_queued != q0) { s_cs_gen = s_gvs.const_gen; s_cs_valid = 1; }   /* it carried or shared this table */
+        else s_cs_valid = 0;
+    }
     s_pbx_gvs = NULL;
     if (s_gvs.verify)
         gvs_verify_compare((const uint32_t *)(s_gvs_blk + GVS_OFF_IDX), nidx);

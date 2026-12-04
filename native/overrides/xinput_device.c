@@ -143,16 +143,22 @@ int hitz_PadConnected(DWORD port)
 /* The pad on `port` in XInput's own button layout (the layout the overlays and the debug log use), with no
  * keyboard or mouse merged in: the settings and quit overlays are driven by pad 1 only. Returns 0 when there is
  * no pad on that port. */
-int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
-                 SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry)
+static int pad_peek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
+                    SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry, int nowait)
 {
     XBOX_INPUT_STATE st;
     WORD b;
     int ok;
     if (port >= XBOX_MAX_CONTROLLERS)
         return 0;
-    ensure_init();
-    EnterCriticalSection(&g_lock);
+    if (nowait) {
+        /* never waits: SDL still starting (seconds on some PCs) or another thread scanning for pads */
+        if (g_state != 2 || !TryEnterCriticalSection(&g_lock))
+            return 0;
+    } else {
+        ensure_init();
+        EnterCriticalSection(&g_lock);
+    }
     ok = sdlpad_get(port, &st);
     LeaveCriticalSection(&g_lock);
     if (!ok)
@@ -170,6 +176,19 @@ int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
     *lx = st.Gamepad.sThumbLX; *ly = st.Gamepad.sThumbLY;
     *rx = st.Gamepad.sThumbRX; *ry = st.Gamepad.sThumbRY;
     return 1;
+}
+
+int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
+                 SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry)
+{
+    return pad_peek(port, buttons, lt, rt, lx, ly, rx, ry, 0);
+}
+
+/* The same, for a loop that must keep drawing (the shader screen): 0 instead of waiting. */
+int hitz_PadPeekNow(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
+                    SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry)
+{
+    return pad_peek(port, buttons, lt, rt, lx, ly, rx, ry, 1);
 }
 
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)

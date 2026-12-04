@@ -1161,7 +1161,10 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
          * the driver has not started yet is not a test of anything. */
         if ((control & 0xC0u) != 0x80u) {
-            if (++waited > 1500)              /* 30 s and it never started */
+            /* 120 s and it never started. It was 1500 ticks, meant as 30 s at the old 20 ms tick but
+             * 6 s at 4 ms: a first start's "Preparing Shaders" screen holds the game longer than
+             * that before its USB driver starts, and the pad (and the keyboard) never arrived. */
+            if (++waited > 120000u / OHCI_TICK_MS)
                 break;
             continue;
         }
@@ -1188,7 +1191,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
             s_pad_mask = 1u;
             first_port = port;
             fprintf(stderr, "  [OHCI0] operational after %u ms; device "
-                            "arriving on port %u\n", waited * 20, port + 1);
+                            "arriving on port %u\n", waited * OHCI_TICK_MS, port + 1);
             fflush(stderr);
         }
 

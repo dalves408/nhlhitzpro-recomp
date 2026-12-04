@@ -85,9 +85,11 @@ target_sources(xbox_kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/kernel
 target_sources(xbox_kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/kernel_hal.c")
 
 get_target_property(apu_sources xbox_apu SOURCES)
-list(REMOVE_ITEM apu_sources apu_vp.c apu_xaudio2.c)
+list(REMOVE_ITEM apu_sources apu_vp.c apu_xaudio2.c apu_mmio_hook.c)
 set_property(TARGET xbox_apu PROPERTY SOURCES "${apu_sources}")
 target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/apu_vp.c")
+# Project-local copy of apu_mmio_hook.c: RECOMP_APU_TRACE is read once, not with getenv on every trapped APU register access.
+target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/apu_mmio_hook.c")
 # Project-local copies of ohci.c and usb_gamepad.c: controllers plug in and out while the game runs (hot-plug).
 get_target_property(usb_sources xbox_usb SOURCES)
 list(REMOVE_ITEM usb_sources ohci.c usb_gamepad.c)
@@ -160,6 +162,7 @@ set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
     src/widescreen.c
+    src/nv2a_kickoff.c
     src/backend_d3d11.c
     ui/nhl_ui.c                    # config.exe's and the F1 / Esc menus' drawing
     # Add game-specific sources here, e.g.:

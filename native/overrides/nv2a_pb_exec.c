@@ -4426,6 +4426,13 @@ static uint32_t flip_clock(uint64_t now_ns, int *ok)
     return c;
 }
 
+/* 1 while a flip is held (read by the game thread's KickOff, src/nv2a_kickoff.c, without a lock: a
+ * stale answer only means one more pass of its wait). */
+int nv2a_pb_exec_flip_held(void)
+{
+    return ((volatile XboxFlipHold *)&s_flip_hold)->held != 0;
+}
+
 /* Once per pass of the ack loop: 1 while a flip is held. */
 int nv2a_pb_exec_flip_poll(void)
 {
@@ -4456,6 +4463,26 @@ static void flip_hold_report(void)
     h->held_ns = 0;
 }
 
+/* Index and inline-vertex data ports (ARRAY_ELEMENT16 0x1800, ARRAY_ELEMENT32 0x1808, INLINE_ARRAY 0x1818) in one
+ * block, as on Linux (overrides/linux/nv2a_pb_exec.c, linux/nv2a_bulk_append.h): their handlers only append the word
+ * to the batch, and a frame carries tens of thousands of such words, each of which went through the whole method
+ * dispatch. The first word takes the normal path, the rest are appended, and the register file ends holding the last
+ * word, as the word path would leave it. RECOMP_PB_BULK=0 turns it off. */
+#include "linux/nv2a_bulk_append.h"
+void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
+static int s_bulk_mode = -1;
+uint32_t nv2a_pb_exec_bulk(uint32_t subch, uint32_t method, const uint32_t *data, uint32_t n)
+{
+    if (s_bulk_mode < 0) { const char *e = getenv("RECOMP_PB_BULK"); s_bulk_mode = !(e && e[0] == '0'); }
+    if (!s_bulk_mode || subch || n < 2 || (method != 0x1800 && method != 0x1808 && method != 0x1818) || s_ftrace)
+        return 0;
+    nv2a_pb_exec_method(subch, method, data[0]);
+    hitz_bulk_append(method, s_gpu.prim, s_gpu.idx, &s_gpu.idx_count, NV_MAX_INDICES,
+                     s_gpu.inline_buf, &s_gpu.inline_count, NV_MAX_INLINE, data + 1, n - 1);
+    s_reg[method / 4] = data[n - 1];
+    return n;
+}
+
 /* A run of TRANSFORM_CONSTANT words (0x0B80-0x0BFC, subchannel 0) from the push-buffer walk,
  * done as one block: the register file gets the same values nv2a_pb_exec_method would store
  * and the constants the same writes (nv2a_vsh_constant_words). Games upload matrices this way
@@ -4481,9 +4508,14 @@ uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t
     return n;
 }
 
+/* backend_d3d11.c, profiling builds: CPU cycles of the pushbuffer and graphics threads, for the cost per draw. */
+void (*nv2a_perf_note_pb_hook)(void);
+int (*nv2a_perf_cycles_hook)(uint64_t *pb, uint64_t *gfx);
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
-    static int inited;
+    static int inited, pb_noted;
+    if (!pb_noted && nv2a_perf_note_pb_hook) { pb_noted = 1; nv2a_perf_note_pb_hook(); }
 
     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
      * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
@@ -5225,6 +5257,21 @@ void nv2a_pb_exec_report(void)
             fprintf(stderr, "[GPU] %.2f fps (%u flips)%c",
                     (s_gpu.flips - last_flips) * 1000.0 / (now - last_ms),
                     s_gpu.flips, 10);
+        {   /* RECOMP_PERF_CYCLES=1 (profiling builds): thread cycles per draw since the last report, a cost that
+             * does not depend on how busy the scene is, unlike the frame rate */
+            static int on = -1; static uint64_t lpb, lgfx; static uint32_t ldraws, lfl;
+            uint64_t pb = 0, gfx = 0;
+            if (on < 0) on = getenv("RECOMP_PERF_CYCLES") != NULL;
+            if (on && nv2a_perf_cycles_hook && nv2a_perf_cycles_hook(&pb, &gfx)) {
+                uint32_t dd = s_gpu.draws - ldraws, df = s_gpu.flips - lfl;
+                extern unsigned long nv2a_gvs_const_shared_n, nv2a_gvs_const_sent_n;
+                if (ldraws && dd)
+                    fprintf(stderr, "[PERF] %u draws, %.1f draws/frame | pushbuffer %.1f kcyc/draw, graphics %.1f kcyc/draw | constants shared %lu sent %lu%c",
+                            dd, df ? (double)dd / df : 0.0, (pb - lpb) / 1000.0 / dd, (gfx - lgfx) / 1000.0 / dd,
+                            nv2a_gvs_const_shared_n, nv2a_gvs_const_sent_n, 10);
+                lpb = pb; lgfx = gfx; ldraws = s_gpu.draws; lfl = s_gpu.flips;
+            }
+        }
         last_flips = s_gpu.flips;
         last_ms = now;
     }

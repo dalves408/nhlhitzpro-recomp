@@ -60,6 +60,7 @@ typedef struct {
 static DecIns s_dec[NV2A_VSH_SLOTS];
 static uint32_t s_prog_version;               /* bumped on any program write */
 static float    s_const[NV2A_VSH_CONSTANTS][4];
+uint32_t g_nv2a_vsh_const_gen;             /* bumped by every write to s_const (GPU path reuses unchanged uploads) */
 static uint32_t s_load_slot, s_load_word, s_start_slot;
 static uint32_t s_const_load, s_const_word;
 static uint32_t s_cxt_write;
@@ -88,9 +89,11 @@ void nv2a_vsh_set_load_slot(uint32_t slot)
 void nv2a_vsh_program_word(uint32_t word)
 {
     if (s_load_slot < NV2A_VSH_SLOTS) {
-        s_program[s_load_slot][s_load_word] = word;
-        s_dec[s_load_slot].valid = 0;                  /* project override */
-        s_prog_version++;
+        if (s_program[s_load_slot][s_load_word] != word) {
+            s_program[s_load_slot][s_load_word] = word;
+            s_dec[s_load_slot].valid = 0;
+            s_prog_version++;
+        }
     }
     if (++s_load_word == 4) {
         s_load_word = 0;
@@ -111,6 +114,7 @@ void nv2a_vsh_set_constant_load(uint32_t index)
 
 void nv2a_vsh_constant_word(uint32_t word)
 {
+    g_nv2a_vsh_const_gen++;
     if (s_const_load < NV2A_VSH_CONSTANTS)
         memcpy(&s_const[s_const_load][s_const_word], &word, 4);
     else if (vsh_dump_enabled()) {
@@ -143,23 +147,25 @@ void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n)
         for (k = 0; k < n; k++) nv2a_vsh_constant_word(words[k]);
         return;
     }
+    g_nv2a_vsh_const_gen++;
     at = s_const_load * 4u + s_const_word;
     room = s_const_load < NV2A_VSH_CONSTANTS ? NV2A_VSH_CONSTANTS * 4u - at : 0;
     if (room) memcpy(&s_const[0][0] + at, words, (room < n ? room : n) * 4u);
-    at += n;                                  /* words past the file are dropped, as one by one */
+    at += n;
     s_const_load = at / 4u;
     s_const_word = at % 4u;
 }
 
 void nv2a_vsh_set_constant(uint32_t index, const float v[4])
 {
+    g_nv2a_vsh_const_gen++;
     if (index < NV2A_VSH_CONSTANTS)
         memcpy(s_const[index], v, sizeof s_const[index]);
 }
 
 void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4])
 {
-    if (slot < NV2A_VSH_SLOTS) {
+    if (slot < NV2A_VSH_SLOTS && memcmp(s_program[slot], words, sizeof s_program[slot])) {
         memcpy(s_program[slot], words, sizeof s_program[slot]);
         s_dec[slot].valid = 0;                         /* project override */
         s_prog_version++;
@@ -238,6 +244,7 @@ const float *nv2a_vsh_constant(uint32_t index)
 
 void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
 {
+    g_nv2a_vsh_const_gen++;
     if (index < NV2A_VSH_CONSTANTS && comp < 4)
         memcpy(&s_const[index][comp], &word, 4);
 }
@@ -644,8 +651,10 @@ static int vsh_exec(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out, int 
         if (d->omask) {
             const vec4 *src = d->sel_ilu ? &ires : &mres;
             if (!d->o_is_out) {                           /* to c[] */
-                if (s_cxt_write && d->oaddr < NV2A_VSH_CONSTANTS)
+                if (s_cxt_write && d->oaddr < NV2A_VSH_CONSTANTS) {
                     write_masked(s_const[d->oaddr], src, d->omask);
+                    g_nv2a_vsh_const_gen++;
+                }
             } else if (d->oaddr == 0) {
                 write_masked(temp[12].v, src, d->omask);
             } else if (d->oaddr < 13) {

@@ -45,8 +45,9 @@ def _linux_manifest():
                  [(f'{n}x', n) for n in range(1, 6)], 1),
         _setting('fullscreen', 'Fullscreen', 'display/fullscreen', toggle, 1),
         _setting('aspect', 'Aspect ratio', 'display/aspect',
-                 [('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 0,
-                 'Widescreen shows more of the rink at the sides. Menus and the scoreboard keep their proportions.'),
+                 [('Auto (match screen)', 4), ('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 4,
+                 'Auto picks the shape closest to your screen. Widescreen shows more of the rink at the sides; '
+                 'menus and the scoreboard keep their proportions.'),
         _setting('vsync', 'VSync', 'display/vsync', toggle, 1,
                  'On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates.'),
         _setting('frame-cap', 'Frame cap', 'display/frame_rate',
@@ -91,8 +92,9 @@ def _windows_manifest():
                  '1x is the original 640x480; higher draws the game sharper but needs a faster graphics card.'),
         _setting('fullscreen', 'Fullscreen', 'display/fullscreen', toggle, 1),
         _setting('aspect', 'Aspect ratio', 'display/aspect',
-                 [('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 0,
-                 'Widescreen shows more of the rink at the sides. Menus and the scoreboard keep their proportions.'),
+                 [('Auto (match screen)', 4), ('4:3 (original)', 0), ('16:9', 1), ('16:10', 2), ('21:9', 3)], 4,
+                 'Auto picks the shape closest to your screen. Widescreen shows more of the rink at the sides; '
+                 'menus and the scoreboard keep their proportions.'),
         _setting('stretch', 'Stretch image', 'display/stretch', [('Off (keeps shape)', 0), ('On (fills window)', 1)], 0),
         _setting('vsync', 'VSync', 'display/vsync', toggle, 1,
                  'On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates.'),

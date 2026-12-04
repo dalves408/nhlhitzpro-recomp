@@ -53,9 +53,14 @@ static void gen_src(GenBuf *b, const DecSrc *d)
         gen_pf(b, ".%c%c%c%c", sw[d->sw[0]], sw[d->sw[1]], sw[d->sw[2]], sw[d->sw[3]]);
 }
 
+/* The last exported program, reused while nothing that changes it has happened (a program write, a new start slot,
+ * a change of constant-write mode): every program draw exported it again, slot by slot, with a hash, as on Linux.
+ * RECOMP_VSH_EXPORT_CACHE=0 turns it off. */
 int nv2a_vsh_export(Nv2aGpuVs *e)
 {
-    static int diag = -1;
+    static int diag = -1, cache_mode = -1, valid;
+    static uint32_t version, start, cxt;
+    static Nv2aGpuVs cached;
     uint32_t s, n = 0, h = 2166136261u;
 
     if (diag < 0)
@@ -63,6 +68,12 @@ int nv2a_vsh_export(Nv2aGpuVs *e)
                 || getenv("RECOMP_VSH_CHECK")) ? 1 : 0;
     if (diag)
         return 0;
+    if (cache_mode < 0) { const char *v = getenv("RECOMP_VSH_EXPORT_CACHE"); cache_mode = !(v && v[0] == '0'); }
+    if (cache_mode && valid && version == s_prog_version && start == s_start_slot && cxt == (uint32_t)s_cxt_write) {
+        memcpy(e->prog, cached.prog, cached.nslots * sizeof cached.prog[0]);
+        e->nslots = cached.nslots; e->hash = cached.hash; e->input_mask = cached.input_mask;
+        return 1;
+    }
     e->input_mask = 0;
     for (s = s_start_slot; s < NV2A_VSH_SLOTS; s++) {
         const DecIns *d;
@@ -83,6 +94,11 @@ int nv2a_vsh_export(Nv2aGpuVs *e)
         if (d->final) {
             e->nslots = n;
             e->hash = h;
+            if (cache_mode) {
+                memcpy(cached.prog, e->prog, n * sizeof e->prog[0]);
+                cached.nslots = n; cached.hash = h; cached.input_mask = e->input_mask;
+                version = s_prog_version; start = s_start_slot; cxt = (uint32_t)s_cxt_write; valid = 1;
+            }
             return 1;
         }
     }

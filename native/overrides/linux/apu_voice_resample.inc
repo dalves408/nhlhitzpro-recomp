@@ -27,6 +27,19 @@ static void rs_kernel_init(void)
     s_rs_ready = 1;
 }
 
+/* fc = 1 (the voice plays at or below its own rate, nearly every voice): the 16 coefficients depend only on the
+ * output's fractional position, so they come from a table of RS_PH + 1 rows, already normalised to a DC gain of 1,
+ * interpolated between neighbouring rows. It replaced 16 kernel look-ups and a division per output. */
+static float s_rs_poly[RS_PH + 1][RS_TAPS];
+static void rs_poly_init(void);
+/* RECOMP_APU_FAST=0 (profiling builds, for before/after comparisons): the ADPCM block cache, the resampler table and
+ * the unrolled HRTF filter off; every voice takes the original code. */
+static int apu_fast(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_APU_FAST"); on = !(e && e[0] == '0'); }
+    return on;
+}
 static inline float rs_k(float u)                                     /* kernel at u source samples from the centre */
 {
     float p = (u + RS_HALF) * RS_PH, fr;
@@ -35,6 +48,16 @@ static inline float rs_k(float u)                                     /* kernel 
     i = (int)p;
     fr = p - (float)i;
     return s_rs_kernel[i] + fr * (s_rs_kernel[i + 1] - s_rs_kernel[i]);
+}
+
+static void rs_poly_init(void)
+{
+    int ph, j;
+    for (ph = 0; ph <= RS_PH; ph++) {
+        float frac = (float)ph / RS_PH, sum = 0.0f;
+        for (j = 0; j < RS_TAPS; j++) { s_rs_poly[ph][j] = rs_k((float)(j - (RS_HALF - 1)) - frac); sum += s_rs_poly[ph][j]; }
+        if (fabsf(sum) > 0.1f) for (j = 0; j < RS_TAPS; j++) s_rs_poly[ph][j] /= sum;
+    }
 }
 
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
@@ -46,7 +69,7 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     float step, fc, coef[RS_TAPS];
     int need, got, out, i, j, ch;
 
-    if (!s_rs_ready) rs_kernel_init();
+    if (!s_rs_ready) { rs_kernel_init(); rs_poly_init(); }
     if (!(rate > 0.0f)) rate = 1.0f;
     step = 1.0f / rate;
     fc = step > 1.0f ? 1.0f / step : 1.0f;
@@ -75,6 +98,28 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
         r->b[1][r->len] = src[i][1];
     }
 
+    if (fc >= 1.0f && apu_fast()) {
+        for (out = 0; out < requested_num; out++) {
+            int k0 = (int)floor(r->pos), ph;
+            float a0 = 0.0f, a1 = 0.0f, fp, tw;
+            const float *c0, *c1, *b0, *b1;
+            if (k0 + RS_HALF >= r->len) break;
+            fp = (float)(r->pos - (double)k0) * RS_PH;
+            ph = (int)fp;
+            if (ph >= RS_PH) ph = RS_PH - 1;
+            tw = fp - (float)ph;
+            c0 = s_rs_poly[ph]; c1 = s_rs_poly[ph + 1];
+            b0 = &r->b[0][k0 - (RS_HALF - 1)]; b1 = &r->b[1][k0 - (RS_HALF - 1)];
+            for (j = 0; j < RS_TAPS; j++) {
+                float c = c0[j] + tw * (c1[j] - c0[j]);
+                a0 += c * b0[j];
+                a1 += c * b1[j];
+            }
+            samples[out][0] = a0;
+            samples[out][1] = a1;
+            r->pos += step;
+        }
+    } else
     for (out = 0; out < requested_num; out++) {
         int k0 = (int)floor(r->pos);
         float sum = 0.0f, inv, a0 = 0.0f, a1 = 0.0f;

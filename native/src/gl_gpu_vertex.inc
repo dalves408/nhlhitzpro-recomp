@@ -5,9 +5,11 @@ typedef struct {GLuint shader;uint32_t hash,fixed,nslots,prog[NV2A_VSH_SLOTS_MAX
 static GlVertexProgram vertex_programs[64];
 static unsigned vertex_program_count;
 static GLuint raw_buffer,feedback_buffer;
+#define VERTEX_STREAM_CHUNKS 8      /* 8 x 8 MiB: a busy frame uploads 15-20 MB; at 4 x 4 MiB the render thread waited for the GPU about a third of its time (E6440, AMD) */
+#define VERTEX_STREAM_CHUNK_MB 8
 static struct {
     GLuint buffer;unsigned char *mapped;size_t alignment,chunk_bytes,used;
-    unsigned chunk;int attempted;GLsync fences[4];uint64_t wraps;
+    unsigned chunk,nchunks;int attempted;GLsync fences[16];uint64_t wraps,waits,wait_ns;
 } vertex_stream;
 static const char *vertex_upload_name(int mode)
 {return mode==2?"stream":mode==1?"direct":"legacy";}
@@ -50,18 +52,21 @@ static int vertex_stream_init(void)
         vertex_stream.attempted=1;
         if(epoxy_gl_version()<44&&!epoxy_has_gl_extension("GL_ARB_buffer_storage"))return 0;
         GLint alignment=0;glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT,&alignment);
-        if(alignment<1||(4u<<20)%(unsigned)alignment)return 0;
+        /* RECOMP_GL_STREAM_CHUNKS x RECOMP_GL_STREAM_CHUNK_MB (testing; defaults above). A frame that uploads
+         * more than the ring minus one chunk waits for the GPU to finish its own earlier draws. */
+        {const char *v=getenv("RECOMP_GL_STREAM_CHUNKS");int n=v?atoi(v):VERTEX_STREAM_CHUNKS;vertex_stream.nchunks=n<2?2:n>16?16:(unsigned)n;
+         v=getenv("RECOMP_GL_STREAM_CHUNK_MB");int mb=v?atoi(v):VERTEX_STREAM_CHUNK_MB;vertex_stream.chunk_bytes=(size_t)(mb<1?1:mb>64?64:mb)<<20;}
+        if(alignment<1||vertex_stream.chunk_bytes%(unsigned)alignment)return 0;
         vertex_stream.alignment=(size_t)alignment;
-        vertex_stream.chunk_bytes=4u<<20;
         const GLbitfield flags=GL_MAP_WRITE_BIT|GL_MAP_PERSISTENT_BIT|GL_MAP_COHERENT_BIT;
         glGenBuffers(1,&vertex_stream.buffer);glBindBuffer(GL_SHADER_STORAGE_BUFFER,vertex_stream.buffer);
-        glBufferStorage(GL_SHADER_STORAGE_BUFFER,vertex_stream.chunk_bytes*4,NULL,flags|GL_CLIENT_STORAGE_BIT);
-        vertex_stream.mapped=glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,vertex_stream.chunk_bytes*4,flags);
+        glBufferStorage(GL_SHADER_STORAGE_BUFFER,vertex_stream.chunk_bytes*vertex_stream.nchunks,NULL,flags|GL_CLIENT_STORAGE_BIT);
+        vertex_stream.mapped=glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,vertex_stream.chunk_bytes*vertex_stream.nchunks,flags);
         if(!vertex_stream.mapped){
             fprintf(stderr,"[GL-VERTEX-STREAM] unavailable (GL error %x); legacy fallback\n",glGetError());
             glDeleteBuffers(1,&vertex_stream.buffer);vertex_stream.buffer=0;return 0;
         }
-        fprintf(stderr,"[GL-VERTEX-STREAM] %zu bytes, four fenced chunks\n",vertex_stream.chunk_bytes*4);
+        fprintf(stderr,"[GL-VERTEX-STREAM] %zu MiB, %u fenced chunks\n",vertex_stream.chunk_bytes*vertex_stream.nchunks>>20,vertex_stream.nchunks);
     }
     return vertex_stream.mapped!=NULL;
 }
@@ -74,10 +79,12 @@ static int vertex_stream_place(size_t bytes,GLintptr *offset)
     if(at+bytes>vertex_stream.chunk_bytes){
         vertex_stream.fences[vertex_stream.chunk]=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
         if(!vertex_stream.fences[vertex_stream.chunk])glFinish();
-        vertex_stream.chunk=(vertex_stream.chunk+1)%4;vertex_stream.wraps++;
+        vertex_stream.chunk=(vertex_stream.chunk+1)%vertex_stream.nchunks;vertex_stream.wraps++;
         GLsync fence=vertex_stream.fences[vertex_stream.chunk];
-        if(fence){GLenum result;
-            do{result=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,1000000);}while(result==GL_TIMEOUT_EXPIRED);
+        if(fence){GLenum result=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,0);
+            if(result==GL_TIMEOUT_EXPIRED){uint64_t t0=SDL_GetPerformanceCounter();vertex_stream.waits++;   /* the GPU is behind */
+                do{result=glClientWaitSync(fence,GL_SYNC_FLUSH_COMMANDS_BIT,1000000);}while(result==GL_TIMEOUT_EXPIRED);
+                vertex_stream.wait_ns+=(SDL_GetPerformanceCounter()-t0)*1000000000ull/SDL_GetPerformanceFrequency();}
             if(result==GL_WAIT_FAILED)fatal("vertex upload fence failed");
             glDeleteSync(fence);vertex_stream.fences[vertex_stream.chunk]=NULL;
         }

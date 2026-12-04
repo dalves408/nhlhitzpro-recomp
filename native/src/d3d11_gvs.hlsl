@@ -6,7 +6,7 @@
 cbuffer C : register(b0) { float2 surf; float zscale; float aref;
                            uint atest; uint afunc; uint textured; uint pad0;
                            float2 isz; float2 pad1; };
-cbuffer G : register(b2) { uint gbase; uint gpad0; float2 gaa;
+cbuffer G : register(b2) { uint gbase; uint gcbase; float2 gaa;
                            uint gfogmode; float gfpx; float gfpy; float gpad1; };
 ByteAddressBuffer RB : register(t0);
 #define INF asfloat(0x7f800000u)
@@ -15,7 +15,7 @@ struct VO { float4 pos : SV_Position; float4 c : COLOR; float4 d1 : TEXCOORD1;
             float4 t0 : TEXCOORD2; float4 t1 : TEXCOORD3; float4 t2 : TEXCOORD4;
             float4 t3 : TEXCOORD5; float fog : TEXCOORD6; };
 
-float4 K(uint i) { return asfloat(RB.Load4(gbase + i * 16u)); }
+float4 K(uint i) { return asfloat(RB.Load4(gcbase + i * 16u)); }
 float4 KR(int i, int a0) { int ci = i + a0; if (ci < 0 || ci >= 192) ci = 0; return K((uint)ci); }
 
 float4 m_dp3(float4 a, float4 b) { float s = a.x * b.x + a.y * b.y + a.z * b.z; return float4(s, s, s, s); }

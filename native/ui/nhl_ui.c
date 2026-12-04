@@ -652,6 +652,37 @@ void nui_quit(NuiCanvas *c, int sel, NuiHits *hits)
     text(c, 370, 296, "Back", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
 }
 
+/* "Preparing shaders" (NUI_BUILD_W x NUI_BUILD_H, transparent around it): done of total, with a bar. */
+void nui_build(NuiCanvas *c, int done, int total)
+{
+    float plate[12] = { 66, 6, 454, 6, 498, 48, 454, 90, 66, 90, 22, 48 };
+    float sub[8] = { 86, 58, 434, 58, 452, 84, 68, 84 };
+    float well[8] = { 70, 168, 450, 168, 450, 192, 70, 192 };
+    char line[64];
+    float x1;
+    if (total < 1) total = 1;
+    if (done < 0) done = 0;
+    if (done > total) done = total;
+    poly_g(c, plate, 6, CHROME, 4, 255);
+    outline(c, plate, 6, 2, 0x282E38, 255);
+    text(c, 260, 33, "Preparing Shaders", 30, WHITE, NUI_BOLD, 1.18f, AC, 1, 400);
+    poly2(c, sub, 4, 0x1E6E82, 0x0A3244, 255);
+    text(c, 260, 71, "NHL Hitz Pro", 16, WHITE, NUI_SEMI, 1.12f, AC, 1, 0);
+    panel(c, 40, 104, 470, 262, 238, 1);
+    text(c, 255, 136, "Building shaders for smooth play", 18, TEALTXT, NUI_SEMI, 1.12f, AC, 1, 380);
+    poly(c, well, 4, WELL, 255);
+    x1 = 72 + (446 - 72) * (float)done / (float)total;
+    if (x1 > 73) rect(c, 72, 170, x1, 190, 0x8CD2FF, 255);
+    if (x1 > 73) rect(c, 72, 170, x1, 178, 0xD2F0FF, 110);
+    outline(c, well, 4, 1.4f, WELLEDGE, 255);
+    snprintf(line, sizeof line, "%d of %d", done, total);
+    text(c, 260, 212, line, 17, WHITE, NUI_SEMI, 1.12f, AC, 1, 0);
+    text(c, 255, 240, "First start only - the game goes on by itself", 14, TEXT, NUI_REG, 1.08f, AC, 1, 380);
+    rect(c, 150, 282, 370, 312, 0x0A101A, 200);
+    pad(c, 176, 297, 'B', 12);
+    text(c, 194, 296, "Play now (Esc)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+}
+
 /* ---- keys ------------------------------------------------------------------------------------------ */
 int nui_key_rows(void) { return NUI_KEYS; }
 

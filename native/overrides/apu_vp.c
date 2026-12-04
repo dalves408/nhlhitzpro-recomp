@@ -1136,6 +1136,16 @@ static void vp_ring_report(unsigned secs)
  * Sample fetching from voice buffers
  * ============================================================ */
 
+#define ADPCM_CACHE_SPB 2                /* blocks of up to this many samples-per-block are cached */
+typedef struct {
+    int valid, block, stream;
+    unsigned spb, channels;
+    uint32_t next_cbo, base;
+    int16_t dec[65 * ADPCM_CACHE_SPB * 2];
+} AdpcmCache;
+static AdpcmCache s_adpcm_cache[MCPX_HW_MAX_VOICES];
+static int apu_fast(void);
+
 static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                        int num_samples_requested)
 {
@@ -1179,6 +1189,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
     /* Room for the largest block the MCPX accepts (see the check below). */
     uint32_t adpcm_block[36 * ADPCM_MAX_BLOCKS / 4];
     int16_t adpcm_decoded[65 * ADPCM_MAX_BLOCKS * 2];
+    int16_t *dec = adpcm_decoded;       /* this call's decoded block: the local one or the voice's cache */
 
     voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                    NV_PAVS_VOICE_PAR_STATE_NEW_VOICE, 0);
@@ -1256,6 +1267,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 
     int sample_count = 0;
     hwaddr stat_addr = 0;
+    /* A frame takes about 15 source samples of a 64-sample ADPCM block, and each call decoded the block again: about
+     * four decodes of every block. A call that carries straight on from the last one (same voice, same block and
+     * data, the next offset) reuses that decode. A block being played is not rewritten by the title. */
+    AdpcmCache *ac = NULL;
+    uint32_t ac_base = stream ? (uint32_t)segment_offset : ba;
+    if (adpcm && samples_per_block <= ADPCM_CACHE_SPB && apu_fast()) {
+        ac = &s_adpcm_cache[v];
+        if (ac->valid && ac->next_cbo == cbo && ac->base == ac_base && ac->spb == samples_per_block &&
+            ac->channels == channels && ac->stream == (int)stream && ac->block == (int)(cbo / ADPCM_SAMPLES_PER_BLOCK))
+            adpcm_block_index = ac->block;
+        dec = ac->dec;
+        ac->valid = 0;
+    }
     for (; (sample_count < num_samples_requested) && (cbo <= ebo);
          sample_count++, cbo++) {
         if (sample_count == 0 && s_vstat_on != 0) {
@@ -1284,16 +1308,16 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                         linear_addr += 4;
                     }
                 }
-                adpcm_decode_block(adpcm_decoded, (uint8_t *)adpcm_block,
+                adpcm_decode_block(dec, (uint8_t *)adpcm_block,
                                    block_size, channels);
                 adpcm_block_index = block_index;
             }
 
             samples[sample_count][0] =
-                int16_to_float(adpcm_decoded[block_position * channels]);
+                int16_to_float(dec[block_position * channels]);
             if (stereo) {
                 samples[sample_count][1] = int16_to_float(
-                    adpcm_decoded[block_position * channels + 1]);
+                    dec[block_position * channels + 1]);
             }
         } else {
             hwaddr addr;
@@ -1339,6 +1363,10 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
     }
 
+    if (ac && adpcm_block_index >= 0) {
+        ac->valid = 1; ac->next_cbo = cbo; ac->base = ac_base; ac->spb = samples_per_block;
+        ac->channels = channels; ac->stream = (int)stream; ac->block = adpcm_block_index;
+    }
     vp_stat_samples(v, samples, sample_count, stat_addr,
                     voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_CFG_FMT,
                                    0xFFFFFFFF));
@@ -1417,6 +1445,19 @@ static void rs_kernel_init(void)
     s_rs_ready = 1;
 }
 
+/* fc = 1 (the voice plays at or below its own rate, nearly every voice): the 16 coefficients depend only on the
+ * output's fractional position, so they come from a table of RS_PH + 1 rows, already normalised to a DC gain of 1,
+ * interpolated between neighbouring rows. It replaced 16 kernel look-ups and a division per output. */
+static float s_rs_poly[RS_PH + 1][RS_TAPS];
+static void rs_poly_init(void);
+/* RECOMP_APU_FAST=0 (profiling builds, for before/after comparisons): the ADPCM block cache, the resampler table and
+ * the unrolled HRTF filter off; every voice takes the original code. */
+static int apu_fast(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_APU_FAST"); on = !(e && e[0] == '0'); }
+    return on;
+}
 static inline float rs_k(float u)                                     /* kernel at u source samples from the centre */
 {
     float p = (u + RS_HALF) * RS_PH, fr;
@@ -1425,6 +1466,16 @@ static inline float rs_k(float u)                                     /* kernel 
     i = (int)p;
     fr = p - (float)i;
     return s_rs_kernel[i] + fr * (s_rs_kernel[i + 1] - s_rs_kernel[i]);
+}
+
+static void rs_poly_init(void)
+{
+    int ph, j;
+    for (ph = 0; ph <= RS_PH; ph++) {
+        float frac = (float)ph / RS_PH, sum = 0.0f;
+        for (j = 0; j < RS_TAPS; j++) { s_rs_poly[ph][j] = rs_k((float)(j - (RS_HALF - 1)) - frac); sum += s_rs_poly[ph][j]; }
+        if (fabsf(sum) > 0.1f) for (j = 0; j < RS_TAPS; j++) s_rs_poly[ph][j] /= sum;
+    }
 }
 
 static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
@@ -1436,7 +1487,7 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
     float step, fc, coef[RS_TAPS];
     int need, got, out, i, j, ch;
 
-    if (!s_rs_ready) rs_kernel_init();
+    if (!s_rs_ready) { rs_kernel_init(); rs_poly_init(); }
     if (!(rate > 0.0f)) rate = 1.0f;
     step = 1.0f / rate;
     fc = step > 1.0f ? 1.0f / step : 1.0f;
@@ -1465,6 +1516,28 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
         r->b[1][r->len] = src[i][1];
     }
 
+    if (fc >= 1.0f && apu_fast()) {
+        for (out = 0; out < requested_num; out++) {
+            int k0 = (int)floorf(r->pos), ph;
+            float a0 = 0.0f, a1 = 0.0f, fp, tw;
+            const float *c0, *c1, *b0, *b1;
+            if (k0 + RS_HALF >= r->len) break;
+            fp = (r->pos - (float)k0) * RS_PH;
+            ph = (int)fp;
+            if (ph >= RS_PH) ph = RS_PH - 1;
+            tw = fp - (float)ph;
+            c0 = s_rs_poly[ph]; c1 = s_rs_poly[ph + 1];
+            b0 = &r->b[0][k0 - (RS_HALF - 1)]; b1 = &r->b[1][k0 - (RS_HALF - 1)];
+            for (j = 0; j < RS_TAPS; j++) {
+                float c = c0[j] + tw * (c1[j] - c0[j]);
+                a0 += c * b0[j];
+                a1 += c * b1[j];
+            }
+            samples[out][0] = a0;
+            samples[out][1] = a1;
+            r->pos += step;
+        }
+    } else
     for (out = 0; out < requested_num; out++) {
         int k0 = (int)floorf(r->pos);
         float sum = 0.0f, inv, a0 = 0.0f, a1 = 0.0f;
@@ -1508,6 +1581,52 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
 /* ============================================================
  * Voice processing (main per-voice function)
  * ============================================================ */
+
+/* apu_state.h's hrtf_filter_process, the same filter: the history is unrolled into a straight buffer once a frame
+ * instead of a modulo per tap, and the per-sample coefficient smoothing (1% a sample towards the target) is skipped
+ * for a frame in which nothing is left to move. It was 14% of the audio thread. */
+static void hrtf_process_fast(HrtfFilter *f, float io[][2])
+{
+    enum { L = HRTF_BUFLEN, N = HRTF_SAMPLES_PER_FRAME };
+    float lin[2][L + N], maxd = 0.0f;
+    int ch, n, k, j, settled;
+
+    for (ch = 0; ch < 2; ch++)
+        for (k = 0; k < HRTF_NUM_TAPS; k++) {
+            float dd = fabsf(f->ch[ch].hrir_coeff_tar[k] - f->ch[ch].hrir_coeff_cur[k]);
+            if (dd > maxd) maxd = dd;
+        }
+    {
+        float di = fabsf(f->itd_tar - f->itd_cur);
+        settled = maxd < 1e-7f && di < 1e-5f;
+    }
+    for (ch = 0; ch < 2; ch++) {
+        for (j = 0; j < L; j++) lin[ch][j] = f->ch[ch].buf[(f->buf_pos + j) % L];   /* oldest first */
+        for (n = 0; n < N; n++) lin[ch][L + n] = io[n][ch];
+    }
+    for (n = 0; n < N; n++) {
+        if (!settled) hrtf_filter_step_parameters(f);
+        for (ch = 0; ch < 2; ch++) {
+            const float *coeff = f->ch[ch].hrir_coeff_cur;
+            float d = f->itd_cur * (ch == 0 ? +1.0f : -1.0f), dfrac, acc = 0.0f;
+            int di;
+            const float *x;
+            if (d < 0.0f) d = 0.0f;
+            di = (int)d;
+            dfrac = d - (float)di;
+            x = &lin[ch][L + n - di];                       /* x[-k] is the tap k sample */
+            if (dfrac > 0.0f) {
+                float w0 = 1.0f - dfrac;
+                for (k = 0; k < HRTF_NUM_TAPS; k++) acc += coeff[k] * (x[-k] * w0 + x[-k - 1] * dfrac);
+            } else
+                for (k = 0; k < HRTF_NUM_TAPS; k++) acc += coeff[k] * x[-k];
+            io[n][ch] = acc;
+        }
+    }
+    f->buf_pos = (f->buf_pos + N) % L;
+    for (ch = 0; ch < 2; ch++)
+        for (j = 0; j < L; j++) f->ch[ch].buf[(f->buf_pos + j) % L] = lin[ch][N + j];
+}
 
 static void voice_process(MCPXAPUState *d,
                           float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
@@ -1681,7 +1800,8 @@ static void voice_process(MCPXAPUState *d,
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
         if (hrtf_handle != HRTF_NULL_HANDLE) {
-            hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
+            if (apu_fast()) hrtf_process_fast(&d->vp.filters[v].hrtf, samples);
+            else hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
         }
     }
 

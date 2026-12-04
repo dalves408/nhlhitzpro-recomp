@@ -56,7 +56,7 @@ file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
 set(HITZ_GUEST_OPT_LEVEL 2 CACHE STRING "Generated guest optimization level")
 set_source_files_properties(${RECOMP_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O${HITZ_GUEST_OPT_LEVEL};-g1")
 add_executable(${PROJECT_NAME} src/main_linux.c src/backend_gl.c src/mmio_linux.c src/filesystem_linux.c
-    src/recomp_manual.c src/widescreen.c ui/nhl_ui.c src/pack_image.c src/gl_texture_pack.c src/linux_performance.c ${RECOMP_GEN_SOURCES})
+    src/recomp_manual.c src/widescreen.c src/nv2a_kickoff.c ui/nhl_ui.c src/pack_image.c src/gl_texture_pack.c src/linux_performance.c ${RECOMP_GEN_SOURCES})
 target_include_directories(${PROJECT_NAME} PRIVATE src src/recomp src/recomp/gen
     "${XBOXRECOMP_DIR}/include" "${XBOXRECOMP_DIR}/src/kernel")
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp SDL2::SDL2 PkgConfig::EPOXY PNG::PNG)

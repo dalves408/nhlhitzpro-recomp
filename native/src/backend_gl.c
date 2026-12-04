@@ -311,7 +311,7 @@ static void select_program(const Nv2aCombiner *rc,GLuint vs)
 }
 
 static void ov_settings_load(void);static void ov_settings_after_init(void);static int aniso_dirty;   /* JOJO item 14, gl_overlay.inc */
-static void prewarm_load(void);
+static void prewarm_load(void);static void build_screen(void);   /* gl_overlay.inc: "Preparing Shaders" */
 static void init(void)
 {
     if(window)return;
@@ -378,6 +378,7 @@ static void init(void)
     atexit(hitz_gl_pack_shutdown);
     hitz_linux_performance_init();atexit(hitz_linux_performance_shutdown);
     prewarm_load();
+    build_screen();   /* first start: before the first picture */
     last_report=last_present=SDL_GetPerformanceCounter();
 }
 
@@ -807,6 +808,7 @@ static void flip(void)
         snprintf(title,sizeof(title),"NHL Hitz Pro - OpenGL | FPS: %.1f | CPU: %s | GPU: %s | draws/frame: %.0f",fps,cpu_text,gpu_text,per_frame);
         SDL_SetWindowTitle(window,title);
         if(getenv("RECOMP_PERF_LOG"))fprintf(stderr,"[PERF] fps=%.3f process_cpu_pct=%d gpu_pct=%d logical_cpu_normalized=1 draws_per_frame=%.1f\n",fps,cpu,gpu,per_frame);
+        if(getenv("RECOMP_PERF_LOG")){static uint64_t lw,lv,ln;fprintf(stderr,"[GL] vertex ring: %llu wraps, %llu GPU waits, %.1f ms waiting\n",(unsigned long long)(vertex_stream.wraps-lw),(unsigned long long)(vertex_stream.waits-lv),(vertex_stream.wait_ns-ln)/1e6);lw=vertex_stream.wraps;lv=vertex_stream.waits;ln=vertex_stream.wait_ns;}
         if(getenv("RECOMP_PERF_LOG")&&watch_on>0)fprintf(stderr,"[GL] texture watch max_aliases=%u maps=%u\n",watch_max_aliases,watch_nmaps);
         title_flips=flips+1;title_draws=0;last_report=now;if(frame_csv)fflush(frame_csv);
     }

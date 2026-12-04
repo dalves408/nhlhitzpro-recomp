@@ -1419,6 +1419,7 @@ static void framebuffer_probe_tick(void)
 static void nv2a_ack_busy_bits(int flip_held)
 {
     volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
+    int held = -1;   /* xbox_VblankAckHeld(), once asked */
 
     if (!regs)
         return;
@@ -1434,7 +1435,10 @@ static void nv2a_ack_busy_bits(int flip_held)
          * vblank and the DPC's read of PMC_INTR_0 took the vblank away
          * from the DPC: no ack, no count, and the title's present at
          * vblank slipped a frame. */
-        if (xbox_VblankAckHeld()) {
+        /* Asked only for those two registers when there is something to clear (it reads the clock, and
+         * this runs every 16 commands for each register: 3% of the render thread), and once per pass. */
+        if ((NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0 || NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0) &&
+            (*r & mask) && (held < 0 ? (held = xbox_VblankAckHeld()) : held)) {
             if (NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0)
                 mask &= ~NV2A_ACK_PMC_INTR_PCRTC;
             else if (NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0)

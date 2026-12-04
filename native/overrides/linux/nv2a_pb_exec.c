@@ -4453,6 +4453,13 @@ static uint32_t flip_clock(uint64_t now_ns, int *ok)
     return c;
 }
 
+/* 1 while a flip is held (read by the game thread's KickOff, src/nv2a_kickoff.c, without a lock: a
+ * stale answer only means one more pass of its wait). */
+int nv2a_pb_exec_flip_held(void)
+{
+    return ((volatile XboxFlipHold *)&s_flip_hold)->held != 0;
+}
+
 /* Once per pass of the ack loop: 1 while a flip is held. */
 int nv2a_pb_exec_flip_poll(void)
 {

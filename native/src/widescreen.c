@@ -33,6 +33,25 @@ void nhl_ws_ratio(int *w, int *h)
     *h = WS_RATIO[m][1];
 }
 
+/* Auto: the boundaries are the geometric means of neighbouring shapes (4:3 1.333, 16:10 1.6,
+ * 16:9 1.778, 21:9 2.370), so each screen gets the nearest shape on a log scale. Compared in
+ * integers: w/h < p/q  <=>  w*q < p*h. A screen narrower than 4:3 (5:4, portrait) gets 4:3. */
+int nhl_ws_mode_for(int w, int h)
+{
+    long long W = w, H = h;
+    if (w <= 0 || h <= 0) return 0;
+    if (W * 10000 < H * 14606) return 0;      /* below ~1.46: 4:3 */
+    if (W * 10000 < H * 16865) return 2;      /* below ~1.69: 16:10 */
+    if (W * 10000 < H * 20528) return 1;      /* below ~2.05: 16:9 */
+    return 3;                                 /* 21:9 and wider */
+}
+
+const char *nhl_ws_short(int mode)
+{
+    static const char *const n[NHL_WS_MODES] = { "4:3", "16:9", "16:10", "21:9" };
+    return mode >= 0 && mode < NHL_WS_MODES ? n[mode] : n[0];
+}
+
 /* Scale the aspect argument at this guest address. Only a 4:3 camera is changed: any other
  * shape belongs to something that is not the screen (a square render target, say). */
 static void widen(uint32_t addr)

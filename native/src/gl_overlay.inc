@@ -22,7 +22,21 @@ static const char *const SET_RES[5]={"1x  640x480 (Native)","2x  1280x960","3x  
 static const char *const SET_OFFON[2]={"Off","On"};
 static const char *const SET_ANISO[5]={"Off","2x","4x","8x","16x"};
 static const char *const SET_STRETCH[2]={"Off (keeps shape)","On (fills window)"};
-static const char *const SET_ASPECT[NHL_WS_MODES]={"4:3 (original)","16:9 widescreen","16:10 widescreen","21:9 ultrawide"};
+static const char *const SET_ASPECT[NHL_WS_MODES]={"4:3 (original)","16:9 widescreen","16:10 widescreen","21:9 ultrawide"};   /* menu rows 1..4; row 0 is Auto */
+/* Aspect ratio setting: 0..3 a fixed shape, NHL_WS_AUTO (the default, also when the key is missing) the shape
+ * closest to the desktop mode of the display the window is on (as backend_d3d11.c). */
+static int s_aspect_cfg=NHL_WS_AUTO;
+static int aspect_detect(void)
+{
+#ifdef HITZ_SDL3
+    const SDL_DisplayMode *m=SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+    return m?nhl_ws_mode_for(m->w,m->h):0;
+#else
+    SDL_DisplayMode m;
+    return SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(window),&m)==0?nhl_ws_mode_for(m.w,m.h):0;
+#endif
+}
+static int aspect_wanted(void){return s_aspect_cfg==NHL_WS_AUTO?aspect_detect():s_aspect_cfg;}
 static const char *const SET_AA[4]={"Off","2x MSAA","4x MSAA","8x MSAA"};
 static const char *const SET_FPS[5]={"30","60 (original)","120","144","240"};
 static int ov_mode;            /* 0 none, 1 quit prompt, 2 settings, 3 restart prompt (item 25) */
@@ -103,7 +117,9 @@ static void ov_settings_load(void)
      if(!present_env){env_default("RECOMP_PRESENT_HZ",(int)SET_FPS_HZ[s_fpsi]);
         if(SET_FPS_HZ[s_fpsi]!=60)xbox_set_vblank_hz(SET_FPS_HZ[s_fpsi]);}}
     s_stretch=cfg_get("stretch",0)!=0;
-    nhl_ws_set(cfg_get("aspect",0));if(nhl_ws_mode())ov_window_shape();
+    {int a=cfg_get("aspect",NHL_WS_AUTO);s_aspect_cfg=a>=0&&a<NHL_WS_MODES?a:NHL_WS_AUTO;}
+    nhl_ws_set(aspect_wanted());if(nhl_ws_mode())ov_window_shape();
+    fprintf(stderr,"[GL] aspect: %s%s\n",s_aspect_cfg==NHL_WS_AUTO?"auto -> ":"",nhl_ws_short(nhl_ws_mode()));
     s_hires=getenv("RECOMP_HIRES")?atoi(getenv("RECOMP_HIRES"))!=0:cfg_get_s("textures","enabled",0)!=0;s_hires_boot=s_hires;
     {const char *rs=getenv("RECOMP_RENDER_SCALE");int sc=rs?atoi(rs):cfg_get("resolution_scale",1);if(sc<2&&s_hires){s_hires=0;cfg_put_s("textures","enabled",0);}}   /* item 27: 1x means hi-res off */
 }
@@ -138,12 +154,12 @@ static int set_disabled(int i){return i==IT_HIRES&&(s_scale_cfg<2||!hitz_gl_pack
 static int set_count(int i)
 {
     switch(i){case IT_RES:case IT_ANISO:return 5;case IT_FPS:return 5;
-    case IT_AA:return 4;case IT_ASPECT:return NHL_WS_MODES;case IT_FS:case IT_STRETCH:case IT_VSYNC:case IT_HIRES:return 2;}return 0;
+    case IT_AA:return 4;case IT_ASPECT:return NHL_WS_MODES+1;case IT_FS:case IT_STRETCH:case IT_VSYNC:case IT_HIRES:return 2;}return 0;
 }
 static int set_get(int i)
 {
     switch(i){case IT_RES:return s_scale_cfg-1;case IT_FS:return (SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN_DESKTOP)?1:0;
-    case IT_ASPECT:return nhl_ws_mode();case IT_STRETCH:return s_stretch;case IT_VSYNC:return s_vsync;case IT_FPS:return s_fpsi;case IT_ANISO:return aniso_index();case IT_AA:return msaa_want>=8?3:msaa_want>=4?2:msaa_want>=2?1:0;case IT_HIRES:return s_hires;}
+    case IT_ASPECT:return s_aspect_cfg==NHL_WS_AUTO?0:s_aspect_cfg+1;case IT_STRETCH:return s_stretch;case IT_VSYNC:return s_vsync;case IT_FPS:return s_fpsi;case IT_ANISO:return aniso_index();case IT_AA:return msaa_want>=8?3:msaa_want>=4?2:msaa_want>=2?1:0;case IT_HIRES:return s_hires;}
     return 0;
 }
 static const char *set_text(int i)
@@ -151,7 +167,7 @@ static const char *set_text(int i)
     static char b[96];int v=set_get(i);
     switch(i){
     case IT_RES:return SET_RES[v];
-    case IT_ASPECT:return SET_ASPECT[v];case IT_STRETCH:return SET_STRETCH[v];case IT_FPS:return SET_FPS[v];case IT_ANISO:return SET_ANISO[v];
+    case IT_ASPECT:if(!v){snprintf(b,sizeof b,"Auto (%s)",nhl_ws_short(nhl_ws_mode()));return b;}return SET_ASPECT[v-1];case IT_STRETCH:return SET_STRETCH[v];case IT_FPS:return SET_FPS[v];case IT_ANISO:return SET_ANISO[v];
     case IT_FS:case IT_VSYNC:return SET_OFFON[v];case IT_AA:return SET_AA[v];
     case IT_HIRES:{   /* JOJO item 24: plain On/Off when it matches this session's pack state */
         if(s_scale_cfg<2)return "Off (Needs 2x+)";   /* item 27: everything applies live */
@@ -165,7 +181,7 @@ static void set_put(int i,int v)
     case IT_RES:s_scale_cfg=v+1;cfg_put("resolution_scale",s_scale_cfg);scale_want=(unsigned)s_scale_cfg;
         if(s_scale_cfg<2&&s_hires){s_hires=0;cfg_put_s("textures","enabled",0);hitz_gl_pack_set_live(0);textures_flush();}break;   /* 1x turns hi-res off */   /* item 27: targets rebuilt after this frame */
     case IT_FS:SDL_SetWindowFullscreen(window,v?SDL_WINDOW_FULLSCREEN_DESKTOP:0);cfg_put("fullscreen",v);break;
-    case IT_ASPECT:nhl_ws_set(v);cfg_put("aspect",v);ov_window_shape();break;
+    case IT_ASPECT:s_aspect_cfg=v?v-1:NHL_WS_AUTO;cfg_put("aspect",s_aspect_cfg);nhl_ws_set(aspect_wanted());ov_window_shape();break;
     case IT_STRETCH:s_stretch=v;cfg_put("stretch",v);break;
     case IT_VSYNC:s_vsync=v;cfg_put("vsync",v);ov_apply_swap();break;
     case IT_FPS:s_fpsi=v;present_hz=SET_FPS_HZ[v];cfg_put("frame_rate",(int)SET_FPS_HZ[v]);xbox_set_vblank_hz(SET_FPS_HZ[v]);ov_apply_swap();break;
@@ -393,6 +409,16 @@ static void ov_listen_key(int vk)
 /* 1 = the event belongs to the overlay (the game does not see it) */
 static int ov_event(const SDL_Event *e)
 {
+    {   /* Auto aspect: the window moved to another display, went fullscreen, or the display's mode changed */
+#ifdef HITZ_SDL3
+        int recheck=e->type==SDL_EVENT_WINDOW_DISPLAY_CHANGED||e->type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN||
+                    e->type==SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED||e->type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED;
+#else
+        int recheck=e->type==SDL_WINDOWEVENT&&e->window.event==SDL_WINDOWEVENT_DISPLAY_CHANGED;
+#endif
+        if(recheck&&s_aspect_cfg==NHL_WS_AUTO){int m=aspect_detect();
+            if(m!=nhl_ws_mode()){nhl_ws_set(m);ov_window_shape();fprintf(stderr,"[GL] aspect: auto -> %s\n",nhl_ws_short(nhl_ws_mode()));}}
+    }
     if(e->type==SDL_KEYDOWN){SDL_Keycode k=HITZ_KEYSYM(*e);
         if(!ov_mode){if(e->key.repeat)return 0;if(k==SDLK_ESCAPE){ov_open(1);return 1;}if(k==SDLK_F1){ov_open(2);return 1;}return 0;}
         if(ov_mode==2&&ov_listen){if(!e->key.repeat)ov_listen_key(xbox_InputSdlKeyToVk((int)k));return 1;}
@@ -441,4 +467,84 @@ static void ov_pause(Target *r)
         ov_draw(w,h);SDL_GL_SwapWindow(window);SDL_Delay(8);events();
         if(shot&&ov_mode)SDL_Delay(1);}
     if(aniso_dirty)state_valid=0;
+}
+
+/* "Preparing Shaders" (as backend_d3d11.c build_screen): on a first start the prebuild has real compiling to do,
+ * and done behind the running game it made the intro stutter. The game then opens on this screen: it fades in from
+ * black, the bar runs while the driver's compiler threads build, and it fades back to black, where the game's own
+ * boot starts. Esc, Enter, Space, a click, or A/B/Start on a pad plays at once and leaves the rest to the background
+ * build, as before. Once per run; later starts never show it (hitz_prebuilt.txt). */
+#define BUILD_FADE_MS 300
+static void build_draw(float fade,int done,int total)
+{
+    static int lw,lh,ld=-1,lt=-1;
+    int cw,ch;SDL_GL_GetDrawableSize(window,&cw,&ch);
+    float sc=cw*0.92f/NUI_BUILD_W,sy=(float)ch/576.0f;if(sy<sc)sc=sy;
+    int pw=(int)(NUI_BUILD_W*sc+.5f),ph=(int)(NUI_BUILD_H*sc+.5f);
+    ov_gl_init();
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,cw,ch);
+    glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);
+    glColorMask(1,1,1,1);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    if(pw>0&&ph>0&&fade>0.0f){
+        if(pw!=lw||ph!=lh||done!=ld||total!=lt){
+            uint32_t *buf=(uint32_t*)calloc((size_t)pw*ph,4);
+            if(buf){NuiCanvas c;memset(&c,0,sizeof c);c.px=buf;c.w=pw;c.h=ph;c.s=sc;c.text=ov_nui_text;
+                nui_build(&c,done,total);ov_upload(ov_tex[1],pw,ph,buf);free(buf);lw=pw;lh=ph;ld=done;lt=total;}
+        }
+        /* over black, premultiplied: the panel times the fade */
+        glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendColor(fade,fade,fade,fade);glBlendFunc(GL_CONSTANT_COLOR,GL_ZERO);
+        glUseProgram(ov_prog);glUniform2f(ov_usz,(float)cw,(float)ch);glUniform1i(glGetUniformLocation(ov_prog,"tx"),0);
+        glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindVertexArray(ov_vao);glBindBuffer(GL_ARRAY_BUFFER,ov_vbo);
+        {float x=(float)((cw-pw)/2),y=(float)((ch-ph)/2);ov_quad(ov_tex[1],x,y,x+pw,y+ph);}
+        glDisable(GL_BLEND);glBindBuffer(GL_ARRAY_BUFFER,vbo);glBindVertexArray(vao);
+    }
+    SDL_GL_SwapWindow(window);
+    program=0;state_valid=0;bound_framebuffer=~0u;viewport_w=viewport_h=0;pack_invalidate_bindings(0);for(int i=0;i<4;i++)bound_samplers[i]=~0u;
+    ov_dirty=1;lw=-1;   /* ov_tex[1] is the menus' texture too */
+}
+/* 1 = the player asked to play now. Everything else still reaches the input layer (pads being plugged in). */
+static int build_events(void)
+{
+    SDL_Event e;int skip=0;
+    while(SDL_PollEvent(&e)){
+        if(e.type==SDL_QUIT)exit(0);
+        if(e.type==SDL_KEYDOWN){SDL_Keycode k=HITZ_KEYSYM(e);
+            if(!e.key.repeat&&(k==SDLK_ESCAPE||k==SDLK_RETURN||k==SDLK_KP_ENTER||k==SDLK_SPACE))skip=1;continue;}
+        if(e.type==SDL_KEYUP)continue;
+        if(e.type==SDL_MOUSEBUTTONDOWN){skip=1;continue;}
+        if(e.type==SDL_CONTROLLERBUTTONDOWN){int b=HITZ_PADBUTTON(e);
+            if(b==SDL_CONTROLLER_BUTTON_A||b==SDL_CONTROLLER_BUTTON_B||b==SDL_CONTROLLER_BUTTON_START)skip=1;}
+        xbox_InputSdlEvent(&e);
+    }
+    return skip;
+}
+static void build_screen(void)
+{
+    int done,total,skip=0;
+    if(!sk_first_start()||!sk_progress(&done,&total))return;
+#ifdef HITZ_SDL3
+    SDL_SyncWindow(window);   /* a fullscreen start: wait for the window's final size (Wayland applies it later) */
+#endif
+    fprintf(stderr,"[GL] shaders: first start, preparing %d of %d (game paused)\n",total-done,total);
+    xbox_time_pause_begin();xa2_set_muted(1);nhl_input_block=1;sk_hurry=1;
+    Uint32 t0=SDL_GetTicks();
+    while(!skip){
+        sk_poll();
+        if(!sk_progress(&done,&total))break;
+        Uint32 ms=SDL_GetTicks()-t0;
+        build_draw(ms<BUILD_FADE_MS?(float)ms/BUILD_FADE_MS:1.0f,done,total);
+        skip=build_events();
+        SDL_Delay(8);
+    }
+    {   /* fade back to black, where the game's boot begins */
+        Uint32 f0=SDL_GetTicks(),ms;float from=SDL_GetTicks()-t0<BUILD_FADE_MS?(float)(SDL_GetTicks()-t0)/BUILD_FADE_MS:1.0f;
+        sk_progress(&done,&total);
+        while((ms=SDL_GetTicks()-f0)<BUILD_FADE_MS){build_draw(from*(1.0f-(float)ms/BUILD_FADE_MS),done,total);build_events();SDL_Delay(8);}
+        build_draw(0.0f,done,total);
+    }
+    sk_hurry=0;
+    if(skip)fprintf(stderr,"[GL] shaders: the player went on after %.1f s, %d of %d built, the rest builds in the background\n",
+                    (SDL_GetTicks()-t0)/1000.0,done,total);
+    else fprintf(stderr,"[GL] shaders: prepared in %.1f s\n",(SDL_GetTicks()-t0)/1000.0);
+    xa2_set_muted(0);xbox_time_pause_end();nhl_input_block=0;next_present_ns=0;
 }

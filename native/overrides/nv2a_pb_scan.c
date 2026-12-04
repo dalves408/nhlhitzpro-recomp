@@ -277,8 +277,10 @@ void nv2a_pb_resync(uint32_t get_phys)
 /* Feed the parameters of the method in progress to the survey and the
  * executor, up to PUT. */
 extern uint32_t nv2a_pb_exec_constants(uint32_t method, const uint32_t *words, uint32_t n, int noninc);
+extern uint32_t nv2a_pb_exec_bulk(uint32_t subch, uint32_t method, const uint32_t *data, uint32_t n);
 static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
 {
+    int tried_bulk = 0;
     while (s_pend_left && s_get < PB_RAM_BYTES && s_get != put) {
         uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
         uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
@@ -298,6 +300,18 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
             }
         }
 
+        /* Index and vertex data ports in one block (nv2a_pb_exec_bulk), once per call: a packet cut by PUT
+         * continues word by word, as before. */
+        if (!tried_bulk && s_exec_enabled && !s_scan_enabled && s_pend_noninc) {
+            uint32_t n = s_pend_left, available = (PB_RAM_BYTES - s_get) / 4;
+            tried_bulk = 1;
+            if (put > s_get && available > (put - s_get) / 4) available = (put - s_get) / 4;
+            if (n > available) n = available;
+            if (n > 1 && nv2a_pb_exec_bulk(s_pend_subch, m, (const uint32_t *)(mem + (0x80000000u | s_get)), n) == n) {
+                s_get = (s_get + n * 4) & PB_PHYS_MASK; s_pend_i += n; s_pend_left -= n; *words += n;
+                continue;
+            }
+        }
         if (s_scan_enabled) note(s_pend_subch, m);
         /* Same walk, two consumers: the survey counts, the executor
          * acts. Keeping them on one decode means they can never
@@ -530,6 +544,14 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
 
+            if (noninc && s_exec_enabled && !s_scan_enabled && va < end_va) {
+                uint32_t n = count, available = (end_va - va) / 4;
+                if (n > available) n = available;
+                if (n > 1 && nv2a_pb_exec_bulk(subch, method, (const uint32_t *)(mem + va), n) == n) {
+                    va += n * 4; words += n;
+                    continue;
+                }
+            }
             for (uint32_t i = 0; i < count && va < end_va; i++) {
                 uint32_t m = noninc ? method : method + i * 4;
                 if (s_scan_enabled) note(subch, m);   /* the inventory is only read by a survey */

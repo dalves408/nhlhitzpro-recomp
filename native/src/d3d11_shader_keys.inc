@@ -10,6 +10,8 @@
  *   shader_keys.txt          starter list beside the game (Setup and ZIP; grown from players'
  *                            logs by scripts/merge_shader_keys.py, not committed)
  *   <shadercache>\keys.txt   this PC's list: every key the game builds here is appended
+ *   <shadercache>\prebuilt.txt  hashes of the keys whose prebuild finished on this PC: a starter
+ *                            list with many keys not in it means a first start (build_screen)
  *
  * At the first frame every listed key is compiled on two low-priority worker threads into
  * the in-memory tables (and the on-disk bytecode cache), so a shader is ready before the game
@@ -29,6 +31,8 @@ static unsigned k_logged, k_extra;
 static __declspec(thread) int k_in_prebuild;
 static char **k_queue; static unsigned k_nqueue; static volatile LONG k_next, k_workers_left;
 static volatile LONG k_built_ps, k_built_vs;
+static volatile LONG k_done, k_hurry;
+static unsigned k_missing;   /* starter-list keys this PC has never built: a first start when many */   /* keys finished; 1 while the "Preparing Shaders" screen waits */
 static DWORD k_t0;
 
 static void k_lock(int on)
@@ -195,17 +199,84 @@ static DWORD WINAPI k_worker(LPVOID arg)
 {
     LONG i;
     (void)arg;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* never ahead of the game or the desktop */
     k_in_prebuild = 1;
-    while ((i = InterlockedIncrement(&k_next) - 1) < (LONG)k_nqueue)
+    while ((i = InterlockedIncrement(&k_next) - 1) < (LONG)k_nqueue) {
         k_build_line(k_queue[i]);
-    if (InterlockedDecrement(&k_workers_left) == 0)
+        InterlockedIncrement(&k_done);
+    }
+    if (InterlockedDecrement(&k_workers_left) == 0) {
+        char path[MAX_PATH + 32];
+        FILE *f;
+        unsigned j;
+        snprintf(path, sizeof path, "%s\\prebuilt.txt", sc_dir());
+        if ((f = fopen(path, "w")) != NULL) {
+            fputs("# HZP1 shader prebuild finished for these keys (hashes)\n", f);
+            for (j = 0; j < k_nqueue; j++) fprintf(f, "%016llx\n", (unsigned long long)k_hash(k_queue[j]));
+            fclose(f);
+        }
         fprintf(stderr, "[SHADER-KEYS] prebuild: %ld pixel shaders built, %ld vertex programs started (%u known), %.1f s after the first frame\n",
                 (long)k_built_ps, (long)k_built_vs, (unsigned)s_ngspec, (GetTickCount() - k_t0) / 1000.0);
+    }
     return 0;
 }
 /* Once, at the first frame: read both lists, rewrite this PC's list (current format, duplicates
    dropped) while logging what the starter list lacks, then start the workers. */
+/* How much of the starter list (sv, sq) this PC lacks: not in its own list (mv, mq) nor built by an
+ * earlier prebuild (prebuilt.txt). */
+static unsigned k_count_missing(const KLines *sv, const KLines *sq, const KLines *mv, const KLines *mq)
+{
+    uint64_t *mine = NULL;
+    unsigned mc = 0, mn = 0, i, n = 0;
+    char path[MAX_PATH + 32], *text;
+    for (i = 0; i < mv->n; i++) k_set_add(&mine, &mc, &mn, k_hash(mv->line[i]));
+    for (i = 0; i < mq->n; i++) k_set_add(&mine, &mc, &mn, k_hash(mq->line[i]));
+    snprintf(path, sizeof path, "%s\\prebuilt.txt", sc_dir());
+    if ((text = k_read_file(path)) != NULL) {
+        char *s = text, *e;
+        while (*s) {
+            unsigned long long h = _strtoui64(s, &e, 16);
+            if (e != s && h) k_set_add(&mine, &mc, &mn, (uint64_t)h);
+            s = strchr(e, '\n');
+            if (!s) break;
+            s++;
+        }
+        free(text);
+    }
+    for (i = 0; i < sv->n; i++) if (!k_set_has(mine, mc, k_hash(sv->line[i]))) n++;
+    for (i = 0; i < sq->n; i++) if (!k_set_has(mine, mc, k_hash(sq->line[i]))) n++;
+    free(mine);
+    return n;
+}
+
+static void k_free_lines(KLines *k)
+{
+    unsigned i;
+    for (i = 0; i < k->n; i++) free(k->line[i]);
+    free(k->line);
+    k->line = NULL; k->n = 0;
+}
+
+/* Before the game's first frame (the build starts there): will this be a first start? *total is
+ * the starter list's size, for the screen until the real count takes over. */
+static int k_first_start_ahead(int *total)
+{
+    char exe[MAX_PATH], path[MAX_PATH + 32], *sl, *text;
+    KLines sv = {0}, sq = {0}, mv = {0}, mq = {0};
+    unsigned miss;
+    GetModuleFileNameA(NULL, exe, sizeof exe);
+    sl = strrchr(exe, '\\');
+    if (sl) *sl = 0;
+    snprintf(path, sizeof path, "%s\\shader_keys.txt", exe);
+    if ((text = k_read_file(path)) != NULL) { k_read_list(text, 0, &sv, &sq); free(text); }
+    snprintf(path, sizeof path, "%s\\keys.txt", sc_dir());
+    if ((text = k_read_file(path)) != NULL) { k_read_list(text, 0, &mv, &mq); free(text); }
+    miss = k_count_missing(&sv, &sq, &mv, &mq);
+    *total = (int)(sv.n + sq.n);
+    k_free_lines(&sv); k_free_lines(&sq); k_free_lines(&mv); k_free_lines(&mq);
+    return miss >= 10;
+}
+
 static void k_start(void)
 {
     static int started;
@@ -227,8 +298,10 @@ static void k_start(void)
     snprintf(path, sizeof path, "%s\\keys.txt", sc_dir());
     if ((text = k_read_file(path)) != NULL) { k_read_list(text, 0, &mv, &mq); free(text); }
     mine_n = mv.n + mq.n;
+    k_missing = k_count_missing(&sv, &sq, &mv, &mq);
 
     /* this PC's list, rewritten; k_record also logs each key the starter list lacks */
+    snprintf(path, sizeof path, "%s\\keys.txt", sc_dir());
     k_out = fopen(path, "w");
     order[0] = &mv; order[1] = &mq;
     for (l = 0; l < 2; l++)
@@ -266,3 +339,44 @@ static void k_start(void)
         if (h) CloseHandle(h); else InterlockedDecrement(&k_workers_left);
     }
 }
+
+/* ---- the "Preparing Shaders" screen (backend_d3d11.c build_screen) ---------------------------- */
+/* Vertex programs handed to the gvs workers and not compiled yet. */
+static int k_vs_waiting(void)
+{
+    uint32_t i, n = s_ngspec;
+    int w = 0;
+    for (i = 0; i < n && i < GVS_SPEC_MAX; i++)
+        if (s_gspec[i].pending && !s_gspec[i].ready) w++;
+    return w;
+}
+/* 1 while the prebuild is still running; *done of *total keys finished (a vertex program counts
+ * once it has compiled). */
+static int k_progress(int *done, int *total)
+{
+    int w = k_vs_waiting(), d = (int)k_done - w;
+    if (d < 0) d = 0;
+    if (d > (int)k_nqueue) d = (int)k_nqueue;
+    *done = d; *total = (int)k_nqueue;
+    return k_workers_left > 0 || w > 0;
+}
+/* The screen is up: every core joins in (up to 8), still below normal priority. */
+static void k_hurry_on(void)
+{
+    SYSTEM_INFO si;
+    int n, i;
+    InterlockedExchange(&k_hurry, 1);
+    GetSystemInfo(&si);
+    n = (int)si.dwNumberOfProcessors;
+    if (n > 8) n = 8;
+    n -= 2;                                       /* two are already at work */
+    for (i = 0; i < n && k_workers_left > 0 && k_next < (LONG)k_nqueue; i++) {
+        HANDLE h;
+        InterlockedIncrement(&k_workers_left);
+        h = CreateThread(NULL, 0, k_worker, NULL, 0, NULL);
+        if (h) CloseHandle(h); else InterlockedDecrement(&k_workers_left);
+    }
+}
+/* A first start (or the first after the starter list grew): enough to build that it shows. */
+static int k_first_start(void) { return k_missing >= 10 && k_workers_left > 0; }
+static void k_hurry_off(void) { InterlockedExchange(&k_hurry, 0); }

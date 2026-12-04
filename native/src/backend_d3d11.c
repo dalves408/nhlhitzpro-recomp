@@ -62,6 +62,7 @@ typedef struct {
     ID3D11Texture2D        *tex;
     ID3D11RenderTargetView *rtv;
     uint32_t uses;               /* clears + draws since the last flip */
+    uint32_t bare;               /* holds only a non-black clear, nothing drawn on it since */
     ID3D11Texture2D        *dtex;    /* depth/stencil, created on first use */
     ID3D11DepthStencilView *dsv;
     ID3D11ShaderResourceView *srv;   /* when sampled as a texture */
@@ -115,6 +116,18 @@ static struct {
 #ifdef NHL_DEBUGLOG
 uint64_t nhl_flip_count(void) { return (uint64_t)g.flips; }   /* debug_report.c: frames presented */
 #endif
+
+/* Milliseconds since the process started, for the start-up log lines. */
+static unsigned long since_start_ms(void)
+{
+    FILETIME c, e, k, u, now;
+    ULARGE_INTEGER a, b;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return 0;
+    GetSystemTimeAsFileTime(&now);
+    a.LowPart = c.dwLowDateTime; a.HighPart = c.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
+    return (unsigned long)((b.QuadPart - a.QuadPart) / 10000u);
+}
 
 static void logf_(const char *fmt, ...)
 {
@@ -181,6 +194,7 @@ static void toggle_fullscreen(HWND h);
 static void user_toggle_fullscreen(HWND h);
 static int want_fullscreen_at_start(void);
 static void aspect_on_size(void);
+static void aspect_auto_refresh(void);
 static int aspect_window(void);
 static void aspect_sizing(HWND h, int edge, RECT *rc);
 static void aspect_minmax(HWND h, MINMAXINFO *mm);
@@ -197,6 +211,17 @@ static HWND s_q_hwnd;
 static NuiHits s_q_hits;                   /* what can be clicked, relative to the panel at s_q_px, s_q_py */
 static int s_q_px, s_q_py;
 static int s_q_cw, s_q_ch, s_q_ox, s_q_oy; /* what was last drawn */
+/* The overlay is normally drawn into the game's own picture (present_aspect), not shown as the layered
+ * window: in fullscreen Windows may send the game's image to the screen without composing other windows
+ * over it (fullscreen optimisations, independent flip), and the game then paused with no menu. The
+ * layered window is kept as the fallback (and RECOMP_OVERLAY_WINDOW=1 forces it). */
+static uint32_t *s_ov_px;                  /* the overlay picture, s_ov_w x s_ov_h, premultiplied BGRA */
+static int s_ov_w, s_ov_h, s_ov_dirty, s_ov_swap;
+static int ov_gpu_ready(void);
+static volatile int s_build_active, s_build_skip;   /* the "Preparing Shaders" screen (build_screen) */
+static int s_build_done, s_build_total;
+static float s_ov_fade = 1.0f;              /* the shader screen's opacity: it fades in and out */
+static ID3D11RenderTargetView *s_asp_rtv;  /* defined with present_aspect */
 
 /* ---- F1: settings menu ------------------------------------------------------
  * The same layered overlay window as the quit prompt, in another mode, and the same pause
@@ -396,6 +421,24 @@ static void cfg_put_s(const char *sec, const char *key, int v)
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+/* Aspect ratio setting: 0..3 a fixed shape (widescreen.h), NHL_WS_AUTO (the default, also when the
+ * key is missing) the shape closest to the monitor the game window is on. */
+static int s_aspect_cfg = NHL_WS_AUTO;
+
+static int aspect_detect(void)
+{
+    MONITORINFO mi;
+    POINT o = { 0, 0 };
+    HMONITOR mon = g.hwnd ? MonitorFromWindow(g.hwnd, MONITOR_DEFAULTTONEAREST)
+                          : MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY);
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!mon || !GetMonitorInfoA(mon, &mi)) return 0;
+    return nhl_ws_mode_for(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+}
+
+static int aspect_wanted(void) { return s_aspect_cfg == NHL_WS_AUTO ? aspect_detect() : s_aspect_cfg; }
+
 static void settings_load(void)
 {
     const char *e = getenv("RECOMP_D3D11_SCALE");
@@ -407,7 +450,11 @@ static void settings_load(void)
     s_msaa = a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 1;
     s_msaa_applied = s_msaa;
     s_stretch = cfg_get("stretch", 0) != 0;
-    nhl_ws_set(cfg_get("aspect", 0));
+    {
+        int a = cfg_get("aspect", NHL_WS_AUTO);
+        s_aspect_cfg = a >= 0 && a < NHL_WS_MODES ? a : NHL_WS_AUTO;
+        nhl_ws_set(aspect_wanted());       /* no window yet: Auto measures the primary monitor */
+    }
     {   /* the game's frame rate is the rate of the display it is told it has; saved as that number of hertz */
         int hz = cfg_get("frame_rate", 60), i, best = 0, bd = 1 << 30;
         if (hz <= 0 || hz > 240) hz = 240;   /* the old "Uncapped" (360 here, 0 on Linux) */
@@ -443,7 +490,7 @@ static const char *const SET_RES[5] = {
 static const char *const SET_OFFON[2] = { "Off", "On" };
 static const char *const SET_ANISO[5] = { "Off", "2x", "4x", "8x", "16x" };
 static const char *const SET_STRETCH[2] = { "Off (keeps shape)", "On (fills window)" };
-static const char *const SET_ASPECT[NHL_WS_MODES] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
+static const char *const SET_ASPECT[NHL_WS_MODES] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };   /* menu rows 1..4; row 0 is Auto */
 static const char *const SET_FPS[5] = { "30", "60 (original)", "120", "144", "240" };
 static const char *const SET_AA[4] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
 
@@ -459,7 +506,7 @@ static int set_count(int i)
     case IT_RES: case IT_ANISO: return 5;
     case IT_FPS: return 5;
     case IT_AA: return 4;
-    case IT_ASPECT: return NHL_WS_MODES;
+    case IT_ASPECT: return NHL_WS_MODES + 1;
     case IT_FS: case IT_STRETCH: case IT_VSYNC: return 2;
     case IT_HIRES: return set_disabled(IT_HIRES) ? 0 : 2;
     }
@@ -471,7 +518,7 @@ static int set_get(int i)
     switch (i) {
     case IT_RES: return s_scale - 1;
     case IT_FS: return s_fs ? 1 : 0;
-    case IT_ASPECT: return nhl_ws_mode();
+    case IT_ASPECT: return s_aspect_cfg == NHL_WS_AUTO ? 0 : s_aspect_cfg + 1;
     case IT_STRETCH: return s_stretch ? 1 : 0;
     case IT_VSYNC: return g.vsync ? 1 : 0;
     case IT_HIRES: return s_hires ? 1 : 0;
@@ -487,7 +534,13 @@ static const char *set_text(int i)
     int v = set_get(i);
     switch (i) {
     case IT_RES: return SET_RES[v];
-    case IT_ASPECT: return SET_ASPECT[v];
+    case IT_ASPECT:
+        if (v == 0) {                     /* Auto shows the shape it picked */
+            static char buf[32];
+            snprintf(buf, sizeof buf, "Auto (%s)", nhl_ws_short(nhl_ws_mode()));
+            return buf;
+        }
+        return SET_ASPECT[v - 1];
     case IT_STRETCH: return SET_STRETCH[v];
     case IT_FPS: return SET_FPS[v];
     case IT_AA: return SET_AA[v];
@@ -508,7 +561,7 @@ static void set_put(int i, int v)
         if ((s_scale >= 2) != (v + 1 >= 2)) s_tex_flush = 1;      /* the pack starts or stops being used */
         s_scale = v + 1; cfg_put("resolution_scale", s_scale); break;   /* applied by the next draw */
     case IT_FS: user_toggle_fullscreen(g.hwnd); break;
-    case IT_ASPECT: nhl_ws_set(v); cfg_put("aspect", v); aspect_reshape(); break;
+    case IT_ASPECT: s_aspect_cfg = v ? v - 1 : NHL_WS_AUTO; cfg_put("aspect", s_aspect_cfg); nhl_ws_set(aspect_wanted()); aspect_reshape(); break;
     case IT_STRETCH:
         s_stretch = v; cfg_put("stretch", v);
         if (!s_stretch && !s_fs) aspect_on_size();      /* back to the picture's window shape */
@@ -534,7 +587,7 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
     float sc, sy;
     int cw, ch, pw, ph, x, y, i;
 
-    if (!s_q_hwnd || !g.hwnd || IsIconic(g.hwnd)) return;
+    if ((!s_q_hwnd && !s_ov_swap) || !g.hwnd || IsIconic(g.hwnd)) return;
     GetClientRect(g.hwnd, &cr);
     ClientToScreen(g.hwnd, &o);
     cw = cr.right; ch = cr.bottom;
@@ -548,7 +601,9 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
     if (!nui_gdi_begin(&back, sdc, cw, ch)) { ReleaseDC(NULL, sdc); return; }
     if (!nui_gdi_begin(&panel, sdc, pw, ph)) { nui_gdi_end(&back); ReleaseDC(NULL, sdc); return; }
     panel.c.s = sc;
-    if (quit) {
+    if (quit == 2) {
+        nui_build(&panel.c, s_build_done, s_build_total);
+    } else if (quit) {
         nui_quit(&panel.c, s_q_sel, &s_q_hits);
     } else {
         NuiSettings u;
@@ -588,9 +643,18 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
             if (a == 255) *d = src;
             else if (a) *d = src + (((a ? 150u : 0u) * ia / 255) << 24);
         }
-    bf.BlendOp = AC_SRC_OVER; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = AC_SRC_ALPHA;
+    if (cw != s_ov_w || ch != s_ov_h || !s_ov_px) {
+        uint32_t *n = (uint32_t *)realloc(s_ov_px, (size_t)cw * ch * 4);
+        if (n) { s_ov_px = n; s_ov_w = cw; s_ov_h = ch; }
+    }
+    if (s_ov_px && cw == s_ov_w && ch == s_ov_h) {
+        memcpy(s_ov_px, back.c.px, (size_t)cw * ch * 4);
+        s_ov_dirty = 1;
+    }
+    bf.BlendOp = AC_SRC_OVER; bf.BlendFlags = 0; bf.AlphaFormat = AC_SRC_ALPHA;
+    bf.SourceConstantAlpha = (BYTE)(s_build_active ? (int)(s_ov_fade * 255.0f + 0.5f) : 255);
     sz.cx = cw; sz.cy = ch;
-    UpdateLayeredWindow(s_q_hwnd, sdc, &o, &sz, back.dc, &p0, 0, &bf, ULW_ALPHA);
+    if (!s_ov_swap) UpdateLayeredWindow(s_q_hwnd, sdc, &o, &sz, back.dc, &p0, 0, &bf, ULW_ALPHA);
     s_q_cw = cw; s_q_ch = ch; s_q_ox = o.x; s_q_oy = o.y;
     nui_gdi_end(&panel);
     nui_gdi_end(&back);
@@ -748,10 +812,9 @@ static void quit_draw(void)
     overlay_show(NUI_QUIT_W, NUI_QUIT_H, 0.92f, NUI_QUIT_H / 576.0f, 1);
 }
 
-static void quit_open(void)
+/* The layered overlay window, owned by the game window (made again if that changed). 0: none. */
+static int ov_window(void)
 {
-    /* The overlay window is owned by the game window; if that is not this window any more (or the
-     * handle is gone) it can never show, so it is made again. */
     if (s_q_hwnd && (!IsWindow(s_q_hwnd) || GetWindow(s_q_hwnd, GW_OWNER) != g.hwnd)) {
         if (IsWindow(s_q_hwnd)) DestroyWindow(s_q_hwnd);
         s_q_hwnd = NULL;
@@ -766,15 +829,27 @@ static void quit_open(void)
         RegisterClassA(&wc);
         s_q_hwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT, wc.lpszClassName, "",
                                    WS_POPUP, 0, 0, 1, 1, g.hwnd, NULL, wc.hInstance, NULL);
-        if (!s_q_hwnd) return;
+        if (!s_q_hwnd) return 0;
     }
+    return 1;
+}
+
+static void quit_open(void)
+{
+    /* The overlay window is owned by the game window; if that is not this window any more (or the
+     * handle is gone) it can never show, so it is made again. */
+    if (!ov_window()) return;
     xbox_InputKeysClear();            /* nothing the game saw as held stays held */
     nhl_input_block = 1; s_unblock_wait = 0; s_pad_valid = 0;     /* the game sees neutral pads while this is up */
     s_q_sel = 0; s_q_active = 1;
     xbox_time_pause_begin();          /* the game's clocks stop; present() holds below */
     xa2_set_muted(1);
+    s_ov_swap = ov_gpu_ready();
+    {   static int said = -1;
+        if (said != s_ov_swap) { said = s_ov_swap; logf_("overlay: %s\n", s_ov_swap ? "drawn into the game picture" : "layered window"); }
+    }
     quit_draw();
-    ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
+    if (!s_ov_swap) ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
 #ifdef NHL_DEBUGLOG
     {   /* overlay diagnostics: did the overlay window really come up? */
         RECT wr;
@@ -813,8 +888,15 @@ static DWORD nhl_pad0(NhlPadState *st)
     st->pkt = 0;
     return hitz_PadPeek(0, &st->buttons, &st->lt, &st->rt, &st->lx, &st->ly, &st->rx, &st->ry) ? 0 : 1;
 }
+extern int hitz_PadPeekNow(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt, SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry);
+static DWORD nhl_pad0_now(NhlPadState *st)     /* never waits (see hitz_PadPeekNow) */
+{
+    st->pkt = 0;
+    return hitz_PadPeekNow(0, &st->buttons, &st->lt, &st->rt, &st->lx, &st->ly, &st->rx, &st->ry) ? 0 : 1;
+}
 #else
 static DWORD nhl_pad0(NhlPadState *st) { return XInputGetState(0, st); }
+static DWORD nhl_pad0_now(NhlPadState *st) { return nhl_pad0(st); }
 #endif
 static WORD s_pad_prev;
 static DWORD s_pad_rep;
@@ -901,7 +983,7 @@ static void quit_tick(void)
     POINT o = { 0, 0 };
     if (!s_q_active || !g.hwnd) return;
     if (IsIconic(g.hwnd)) return;
-    if (s_q_hwnd && !IsWindowVisible(s_q_hwnd)) {      /* hidden behind our back: show it again, on top, redrawn */
+    if (s_q_hwnd && !s_ov_swap && !IsWindowVisible(s_q_hwnd)) {   /* hidden behind our back: show it again, on top, redrawn */
         ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
         SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         s_q_cw = 0;                                    /* forces the redraw below */
@@ -958,6 +1040,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_WINDOWPOSCHANGING:      /* ... and any other resize (SetWindowPos, snapping) */
         if (aspect_window()) aspect_poschanging(h, (WINDOWPOS *)l);
         break;
+    case WM_DISPLAYCHANGE:          /* Auto aspect: screen resolution changed */
+    case WM_EXITSIZEMOVE:           /* ... or the window was dragged to another monitor */
+        aspect_auto_refresh();
+        break;
     case WM_CLOSE:
     case WM_DESTROY:
         /* The guest threads keep running; ExitProcess can wait on them. */
@@ -977,6 +1063,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (!(l & (1L << 30))) user_toggle_fullscreen(h);
             return 0;
         }
+        if (s_build_active) {              /* "Preparing Shaders": Esc, Enter or Space plays at once */
+            if (!(l & (1L << 30)) && (w == VK_ESCAPE || w == VK_RETURN || w == VK_SPACE)) s_build_skip = 1;
+            return 0;
+        }
         if (w == VK_F1) {                  /* settings menu */
 #ifdef NHL_DEBUGLOG
             fprintf(stderr, "[OVERLAY] F1 key: q_active=%d set_active=%d repeat=%d\n", s_q_active, s_set_active, (l & (1L << 30)) != 0);
@@ -990,6 +1080,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         xbox_InputKeySet((int)w, 1);
         return 0;
     case WM_KEYUP: case WM_SYSKEYUP:
+        if (s_build_active) return 0;
         if (w == VK_F11 && f11_on()) return 0;
         if (w == VK_RETURN && m == WM_SYSKEYUP && f11_on()) return 0;   /* the Alt+Enter release */
         if (w == VK_F1) return 0;
@@ -1004,6 +1095,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         break;
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN:
+        if (s_build_active) { s_build_skip = 1; return 0; }
         if (s_q_active) { overlay_click((short)LOWORD(l), (short)HIWORD(l), m == WM_RBUTTONDOWN); return 0; }
         break;
     case WM_KILLFOCUS:
@@ -1015,6 +1107,22 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static int init_pipeline(void);
 
+static void build_screen_early(void);
+static int s_build_early;   /* the "Preparing Shaders" panel is already up, from build_screen_early */
+static void pump_messages(void);
+static DWORD WINAPI pipeline_thread(LPVOID arg) { *(int *)arg = init_pipeline(); return 0; }
+/* With the panel up, the base shaders (seconds of compiling on a first start, on a slow PC) are made
+ * on a helper thread while this one keeps the window answering, so Windows never draws it as a
+ * frozen "Not responding" window over the panel. */
+static int init_pipeline_pumped(void)
+{
+    int ok = 0;
+    HANDLE h;
+    if (!s_build_early || !(h = CreateThread(NULL, 0, pipeline_thread, &ok, 0, NULL))) return init_pipeline();
+    while (MsgWaitForMultipleObjects(1, &h, FALSE, 50, QS_ALLINPUT) != WAIT_OBJECT_0) pump_messages();
+    CloseHandle(h);
+    return ok;
+}
 static int init_window_and_device(void)
 {
     WNDCLASSA wc;
@@ -1040,6 +1148,7 @@ static int init_window_and_device(void)
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
     wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   /* resources/nhl_hitz_pro.rc */
     wc.lpszClassName = "NhlD3D11Backend";
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);   /* never a white window before the first picture */
     RegisterClassA(&wc);
     g.hwnd = CreateWindowExA(0, wc.lpszClassName, 
 #ifdef NHL_RELEASE
@@ -1048,20 +1157,43 @@ static int init_window_and_device(void)
         "NHL Hitz Pro - D3D11 back end",
 #endif
 
-                             WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 656, 519,
+                             WS_OVERLAPPEDWINDOW, 100, 100, 656, 519,
                              NULL, NULL, wc.hInstance, NULL);
     if (!g.hwnd) { logf_("CreateWindow failed (%lu)\n", GetLastError()); g.failed = 1; return 0; }
+    /* Hidden until it has its final shape: fullscreen opens straight to a black screen, with no small
+     * window first. */
     if (f11_on() && want_fullscreen_at_start()) toggle_fullscreen(g.hwnd);
+    ShowWindow(g.hwnd, SW_SHOW);
+    SetForegroundWindow(g.hwnd);
+    UpdateWindow(g.hwnd);
+    aspect_auto_refresh();                /* Auto: the monitor the window really opened on */
+    logf_("aspect: %s%s\n", s_aspect_cfg == NHL_WS_AUTO ? "auto -> " : "", nhl_ws_short(nhl_ws_mode()));
 
     if (getenv("RECOMP_D3D11_DEBUG")) flags |= D3D11_CREATE_DEVICE_DEBUG;
-    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, want, 3,
-                           D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+    {   /* RECOMP_D3D11_ADAPTER=<n> (testing, dropped in release builds): the DXGI adapter by index, so the two cards
+         * of a hybrid laptop can be compared; otherwise the default one (the high-performance one, main.c exports). */
+        const char *ae = getenv("RECOMP_D3D11_ADAPTER");
+        IDXGIFactory1 *fac = NULL;
+        IDXGIAdapter1 *ad = NULL;
+        hr = E_FAIL;
+        if (ae && *ae && SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac))) {
+            if (SUCCEEDED(IDXGIFactory1_EnumAdapters1(fac, (UINT)atoi(ae), &ad))) {
+                hr = D3D11CreateDevice((IDXGIAdapter *)ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, flags, want, 3,
+                                       D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+                IDXGIAdapter1_Release(ad);
+            }
+            IDXGIFactory1_Release(fac);
+        }
+        if (FAILED(hr))
+            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, want, 3,
+                                   D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+    }
     if (FAILED(hr)) {
         logf_("D3D11CreateDevice failed 0x%08lX\n", (unsigned long)hr);
         g.failed = 1;
         return 0;
     }
-    logf_("device up, feature level 0x%X\n", (unsigned)fl);
+    logf_("device up, feature level 0x%X (%lu ms after start)\n", (unsigned)fl, since_start_ms());
     {   /* which graphics card the game got (hybrid laptops pick one of two) */
         IDXGIDevice *dxd = NULL;
         IDXGIAdapter *ad = NULL;
@@ -1074,7 +1206,8 @@ static int init_window_and_device(void)
         }
         if (dxd) IDXGIDevice_Release(dxd);
     }
-    if (!init_pipeline()) { g.failed = 1; return 0; }
+    build_screen_early();
+    if (!init_pipeline_pumped()) { g.failed = 1; return 0; }
     return 1;
 }
 
@@ -1100,15 +1233,23 @@ static uint32_t image_client_w(uint32_t w, uint32_t h)
     return (h * (uint32_t)n + (uint32_t)d / 2) / (uint32_t)d;
 }
 
+static void st_reset(void);   /* the draw state filter (below): forget what is bound */
+
 static int ensure_swap(uint32_t w, uint32_t h)
 {
+    st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
     HRESULT hr;
 
     if (g.swap && g.swap_w == w && g.swap_h == h) return 1;
     if (g.swap) {
         int pct = aspect_on() ? dpi_pct(g.hwnd) : 100;
         RECT r = { 0, 0, (LONG)(image_client_w(w, h) * pct / 100), (LONG)(h * pct / 100) };
+        if (s_asp_rtv) {                /* the window-sized path's view of the old buffer goes too */
+            ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 0, NULL, NULL);
+            ID3D11RenderTargetView_Release(s_asp_rtv); s_asp_rtv = NULL;
+        }
         if (g.back) { ID3D11Texture2D_Release(g.back); g.back = NULL; }
+        ID3D11DeviceContext_Flush(g.ctx);
         hr = IDXGISwapChain_ResizeBuffers(g.swap, 0, w, h, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) { logf_("ResizeBuffers 0x%08lX\n", (unsigned long)hr); return 0; }
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -1209,6 +1350,12 @@ static RenderTarget *get_rt(const Nv2aSurface *s)
         logf_("render target %ux%u failed 0x%08lX\n", s->width, s->height, (unsigned long)hr);
         if (r->tex) ID3D11Texture2D_Release(r->tex);
         return NULL;
+    }
+    {   /* a new surface starts black: D3D11 leaves its contents undefined, and some drivers (AMD's
+         * legacy one) hand back white or old memory, which showed as a white frame at start-up */
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        ID3D11DeviceContext_ClearRenderTargetView(g.ctx, r->rtv, black);
+        if (r->mrtv) ID3D11DeviceContext_ClearRenderTargetView(g.ctx, r->mrtv, black);
     }
     r->va = s->color_va;
     r->w = s->width;
@@ -1592,6 +1739,111 @@ static void init_rc_pipeline(void)
 }
 
 static void k_note_vs(const Nv2aGpuVs *e);   /* d3d11_shader_keys.inc */
+/* What be_draw_impl and gvs_draw last bound, so a draw sets only what changed: most draws repeat the last one's
+ * render target, blend, depth, raster and viewport state and its shaders, and each set call costs driver time (AMD's
+ * most of all). Anything else that binds state (the present, the overlay, zeta copies, stream-out checks, swap
+ * chain changes) calls st_reset(), after which everything is set again. RECOMP_D3D11_STATEFILTER=0 turns it off. */
+#define ST_UNSET(T) ((T)(intptr_t)-1)
+static struct {
+    int valid;
+    ID3D11RenderTargetView *rtv; ID3D11DepthStencilView *dsv;
+    ID3D11BlendState *bs; float bf[4];
+    ID3D11DepthStencilState *ds; UINT sref;
+    ID3D11RasterizerState *rs; D3D11_VIEWPORT vp;
+    ID3D11InputLayout *il; int topo;
+    ID3D11VertexShader *vs; ID3D11PixelShader *ps;
+    ID3D11Buffer *vscb0, *vscb2, *pscb[2]; int npscb;
+    ID3D11ShaderResourceView *pssrv[4], *vssrv0;
+    ID3D11SamplerState *pssmp[4];
+} s_st;
+static int s_st_on = -1;
+static void st_reset(void) { s_st.valid = 0; }
+static int st_use(void)
+{
+    int k;
+    if (s_st_on < 0) { const char *e = getenv("RECOMP_D3D11_STATEFILTER"); s_st_on = !(e && e[0] == '0'); }
+    if (!s_st_on) return 0;
+    if (!s_st.valid) {
+        memset(&s_st, 0, sizeof s_st);
+        s_st.valid = 1;
+        s_st.rtv = ST_UNSET(ID3D11RenderTargetView *);
+        s_st.bs = ST_UNSET(ID3D11BlendState *);
+        s_st.ds = ST_UNSET(ID3D11DepthStencilState *); s_st.sref = ~0u;
+        s_st.rs = ST_UNSET(ID3D11RasterizerState *); s_st.vp.Width = -1.0f;
+        s_st.il = ST_UNSET(ID3D11InputLayout *); s_st.topo = -1;
+        s_st.vs = ST_UNSET(ID3D11VertexShader *); s_st.ps = ST_UNSET(ID3D11PixelShader *);
+        s_st.vscb0 = s_st.vscb2 = ST_UNSET(ID3D11Buffer *); s_st.npscb = -1;
+        s_st.vssrv0 = ST_UNSET(ID3D11ShaderResourceView *);
+        for (k = 0; k < 4; k++) { s_st.pssrv[k] = ST_UNSET(ID3D11ShaderResourceView *); s_st.pssmp[k] = ST_UNSET(ID3D11SamplerState *); }
+    }
+    return 1;
+}
+/* Render target and depth view. A change first unbinds the pixel shader's textures: never sample what is drawn to. */
+static void st_om_targets(ID3D11RenderTargetView *rtv, ID3D11DepthStencilView *dsv)
+{
+    ID3D11ShaderResourceView *nos4[4] = { NULL, NULL, NULL, NULL };
+    int on = st_use(), k;
+    if (on && s_st.rtv == rtv && s_st.dsv == dsv) return;
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 4, nos4);
+    ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 1, &rtv, dsv);
+    if (on) { s_st.rtv = rtv; s_st.dsv = dsv; for (k = 0; k < 4; k++) s_st.pssrv[k] = NULL; }
+}
+static void st_om_blend(ID3D11BlendState *bs, const float bf[4])
+{
+    int on = st_use();
+    if (on && s_st.bs == bs && !memcmp(s_st.bf, bf, sizeof s_st.bf)) return;
+    ID3D11DeviceContext_OMSetBlendState(g.ctx, bs, bf, 0xFFFFFFFFu);
+    if (on) { s_st.bs = bs; memcpy(s_st.bf, bf, sizeof s_st.bf); }
+}
+static void st_om_depth(ID3D11DepthStencilState *ds, UINT ref)
+{
+    int on = st_use();
+    if (on && s_st.ds == ds && s_st.sref == ref) return;
+    ID3D11DeviceContext_OMSetDepthStencilState(g.ctx, ds, ref);
+    if (on) { s_st.ds = ds; s_st.sref = ref; }
+}
+static void st_rs(ID3D11RasterizerState *rs, const D3D11_VIEWPORT *vp)
+{
+    int on = st_use();
+    if (!on || s_st.rs != rs) { ID3D11DeviceContext_RSSetState(g.ctx, rs); if (on) s_st.rs = rs; }
+    if (!on || memcmp(&s_st.vp, vp, sizeof *vp)) { ID3D11DeviceContext_RSSetViewports(g.ctx, 1, vp); if (on) s_st.vp = *vp; }
+}
+static void st_ia(ID3D11InputLayout *il, int topo)
+{
+    int on = st_use();
+    if (!on || s_st.il != il) { ID3D11DeviceContext_IASetInputLayout(g.ctx, il); if (on) s_st.il = il; }
+    if (!on || s_st.topo != topo) { ID3D11DeviceContext_IASetPrimitiveTopology(g.ctx, (D3D11_PRIMITIVE_TOPOLOGY)topo); if (on) s_st.topo = topo; }
+}
+static void st_vs(ID3D11VertexShader *vs, ID3D11Buffer *cb0)
+{
+    int on = st_use();
+    if (!on || s_st.vs != vs) { ID3D11DeviceContext_VSSetShader(g.ctx, vs, NULL, 0); if (on) s_st.vs = vs; }
+    if (!on || s_st.vscb0 != cb0) { ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &cb0); if (on) s_st.vscb0 = cb0; }
+}
+static void st_vs_gvs(ID3D11Buffer *cb2, ID3D11ShaderResourceView *srv0)
+{
+    int on = st_use();
+    if (!on || s_st.vscb2 != cb2) { ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 2, 1, &cb2); if (on) s_st.vscb2 = cb2; }
+    if (!on || s_st.vssrv0 != srv0) { ID3D11DeviceContext_VSSetShaderResources(g.ctx, 0, 1, &srv0); if (on) s_st.vssrv0 = srv0; }
+}
+static void st_ps(ID3D11PixelShader *ps, ID3D11Buffer *const *cb, int ncb)
+{
+    int on = st_use();
+    if (!on || s_st.ps != ps) { ID3D11DeviceContext_PSSetShader(g.ctx, ps, NULL, 0); if (on) s_st.ps = ps; }
+    if (!on || s_st.npscb != ncb || s_st.pscb[0] != cb[0] || (ncb > 1 && s_st.pscb[1] != cb[1])) {
+        ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, (UINT)ncb, cb);
+        if (on) { s_st.npscb = ncb; s_st.pscb[0] = cb[0]; s_st.pscb[1] = ncb > 1 ? cb[1] : NULL; }
+    }
+}
+/* Pixel shader textures and samplers, slots 0..n-1. */
+static void st_ps_tex(ID3D11ShaderResourceView *const *srv, ID3D11SamplerState *const *smp, int n)
+{
+    int on = st_use(), k, ds = 0, dm = 0;
+    for (k = 0; k < n; k++) { if (!on || s_st.pssrv[k] != srv[k]) ds = 1; if (!on || s_st.pssmp[k] != smp[k]) dm = 1; }
+    if (ds) { ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, (UINT)n, srv); if (on) for (k = 0; k < n; k++) s_st.pssrv[k] = srv[k]; }
+    if (dm) { ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, (UINT)n, smp); if (on) for (k = 0; k < n; k++) s_st.pssmp[k] = smp[k]; }
+}
+
 #include "d3d11_gvs.inc"
 #include "d3d11_shader_keys.inc"
 
@@ -1851,6 +2103,17 @@ typedef struct {
 
 static TexEntry s_tex[MAX_TEX];
 static int s_ntex;
+/* Where each texture was last found, by a hash of its address and shape: get_texture runs for every texture of
+ * every draw, and walking up to 768 entries each time was most of its cost. A slot is only a hint, checked
+ * against the entry, so a stale one just falls back to the walk. */
+#define TEX_HINTS 2048
+static int16_t s_tex_hint[TEX_HINTS];
+static unsigned tex_hint_slot(const Nv2aTexture *t)
+{
+    uint32_t h = t->offset * 0x9E3779B1u ^ (t->color << 24) ^ (t->width << 12) ^ t->height ^ (t->pitch * 0x85EBCA6Bu);
+    h ^= h >> 15;
+    return (h * 0x2C1B3C6Du >> 16) & (TEX_HINTS - 1);
+}
 
 /* The F1 anisotropic filter needs mip levels to work from: with it on, guest textures are
  * made with a full mip chain (built on the GPU from level 0 after each upload); with it off
@@ -2161,9 +2424,20 @@ static TexEntry *get_texture(const Nv2aTexture *t)
     int remake = 0;
 
     if (!t->width || !t->height || t->width > 4096 || t->height > 4096) return NULL;
-    for (i = 0; i < s_ntex; i++)
-        if (s_tex[i].off == t->offset && s_tex[i].color == t->color && s_tex[i].w == t->width
-            && s_tex[i].h == t->height && s_tex[i].pitch == t->pitch) { e = &s_tex[i]; break; }
+    {
+        static int hint_on = -1;     /* RECOMP_D3D11_TEXHINT=0: always walk the list (for comparisons) */
+        unsigned hs = tex_hint_slot(t);
+        if (hint_on < 0) { const char *ev = getenv("RECOMP_D3D11_TEXHINT"); hint_on = !(ev && ev[0] == '0'); }
+        i = hint_on ? s_tex_hint[hs] - 1 : -1;
+        if (i >= 0 && i < s_ntex && s_tex[i].off == t->offset && s_tex[i].color == t->color && s_tex[i].w == t->width
+            && s_tex[i].h == t->height && s_tex[i].pitch == t->pitch) e = &s_tex[i];
+        else {
+            for (i = 0; i < s_ntex; i++)
+                if (s_tex[i].off == t->offset && s_tex[i].color == t->color && s_tex[i].w == t->width
+                    && s_tex[i].h == t->height && s_tex[i].pitch == t->pitch) { e = &s_tex[i]; break; }
+            if (e) s_tex_hint[hs] = (int16_t)(i + 1);
+        }
+    }
     /* Hash once per presented frame unless RECOMP_D3D11_HASH_EVERY_USE=1: titles
      * rewrite textures between frames, rarely between two draws of one frame. */
     if (e && !g.hash_every_use && e->hash_flip == g.flips && e->srv) { e->last_use = g.flips; return e; }
@@ -2344,6 +2618,7 @@ static TexEntry *get_texture(const Nv2aTexture *t)
         e->off = t->offset; e->color = t->color; e->w = t->width; e->h = t->height;
         e->pitch = t->pitch;
         e->repl = dds_tex != NULL || rp != NULL;
+        s_tex_hint[tex_hint_slot(t)] = (int16_t)(e - s_tex + 1);
         if (g.log && s_ntex <= 40)
             logf_("new texture off 0x%08X fmt 0x%X %ux%u pitch %u\n", t->offset, t->color,
                   t->width, t->height, t->pitch);
@@ -2529,6 +2804,7 @@ static const char k_hlsl_ztex_ms[] =
 
 static ID3D11ShaderResourceView *zeta_as_texture(const Nv2aTexture *t)
 {
+    st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
     static ID3D11VertexShader *vs;
     static ID3D11PixelShader *ps[2];
     static int init_failed;
@@ -2746,6 +3022,7 @@ static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
         c[3] = ((argb >> 24) & 0xFF) / 255.0f;
         ID3D11DeviceContext_ClearRenderTargetView(g.ctx, r->ms ? r->mrtv : r->rtv, c);
         r->dirty = 1;
+        r->bare = (argb & 0x00FFFFFFu) != 0;
     }
     if ((flags & 3u) && rs && rs->zeta_va) {
         ensure_depth(r, rs);
@@ -2762,6 +3039,23 @@ static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
 
 static uint32_t s_sched_di;
 static uint64_t s_draw_us;   /* time inside be_draw, for RECOMP_FLIPTIME */
+/* The last contents uploaded to a per-draw constant buffer. Consecutive draws often carry the same constants, and
+ * a WRITE_DISCARD map per draw (two per draw, every draw) is a large part of the driver's time on AMD; an unchanged
+ * buffer is left as it is. Only be_draw_impl writes these buffers. */
+typedef struct { ID3D11Buffer *buf; size_t n; uint8_t d[1024]; } CbLast;
+static CbLast s_cb_last, s_cbrc_last;
+static int cb_same(const CbLast *c, ID3D11Buffer *buf, const void *p, size_t n)
+{
+    static int on = -1;                  /* RECOMP_D3D11_CBDEDUP=0: upload every draw (for comparisons) */
+    if (on < 0) { const char *e = getenv("RECOMP_D3D11_CBDEDUP"); on = !(e && e[0] == '0'); }
+    return on && c->buf == buf && c->n == n && !memcmp(c->d, p, n);
+}
+static void cb_note(CbLast *c, ID3D11Buffer *buf, const void *p, size_t n)
+{
+    if (n > sizeof c->d) { c->buf = NULL; return; }
+    c->buf = buf; c->n = n; memcpy(c->d, p, n);
+}
+
 static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
 {
     const Nv2aRenderState *rs;
@@ -2906,6 +3200,7 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     r = get_rt(s);
     if (!r) return;
     r->uses++;
+    r->bare = 0;
     ensure_depth(r, rs);
 
     count = b->count - b->count % 3;
@@ -3017,9 +3312,11 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
     dc.aref = (float)(rs->alpha_ref & 0xFF);
     dc.atest = rs->alpha_test_enable ? 1 : 0;
     dc.afunc = rs->alpha_func & 7u;
-    if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    if (!cb_same(&s_cb_last, g.cb, &dc, sizeof dc) &&
+        SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         memcpy(m.pData, &dc, sizeof dc);
         ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)g.cb, 0);
+        cb_note(&s_cb_last, g.cb, &dc, sizeof dc);
     }
 
     {   /* blend constant: 0xAARRGGBB; the constant-alpha factors broadcast alpha */
@@ -3037,11 +3334,7 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
 
     rtv = r->ms ? r->mrtv : r->rtv;
     r->dirty = 1;
-    {
-        ID3D11ShaderResourceView *nos4[4] = { NULL, NULL, NULL, NULL };
-        (void)nosrv;
-        ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 4, nos4);   /* never sample what we render to */
-    }
+    (void)nosrv;
     {   /* RECOMP_D3D11_NOZRT=<va>[,<va>...] (diagnostic): draw to these render targets with no depth buffer */
         static char *nz = (char *)-1;
         int usez = (rs->zeta_va && r->dsv) ? 1 : 0;
@@ -3050,19 +3343,21 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
             char hx[12]; snprintf(hx, sizeof hx, "%08X", s->color_va);
             if (strstr(nz, hx)) usez = 0;
         }
-        ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 1, &rtv, usez ? r->dsv : NULL);
-        ID3D11DeviceContext_OMSetBlendState(g.ctx, get_blend(rs), bf, 0xFFFFFFFFu);
-        ID3D11DeviceContext_OMSetDepthStencilState(g.ctx, get_depth(rs, usez), rs->stencil_ref & 0xFF);
+        st_om_targets(rtv, usez ? r->dsv : NULL);                 /* unbinds the textures first when it changes */
+        st_om_blend(get_blend(rs), bf);
+        st_om_depth(get_depth(rs, usez), rs->stencil_ref & 0xFF);
     }
-    ID3D11DeviceContext_RSSetState(g.ctx, get_raster(rs, gpu));
     vp.TopLeftX = vp.TopLeftY = 0.0f;
     vp.Width = (float)(r->w * (uint32_t)s_scale); vp.Height = (float)(r->h * (uint32_t)s_scale);
     vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
-    ID3D11DeviceContext_RSSetViewports(g.ctx, 1, &vp);
+    st_rs(get_raster(rs, gpu), &vp);
     if (x && x->gpu) {                    /* the vertex program runs on the GPU */
-        if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb_rc, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        if (cb_same(&s_cbrc_last, g.cb_rc, &rcc, sizeof rcc))
+            gvs_draw(x->gpu, &rcc, rc_srv, rc_smp);
+        else if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb_rc, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
             memcpy(m.pData, &rcc, sizeof rcc);
             ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)g.cb_rc, 0);
+            cb_note(&s_cbrc_last, g.cb_rc, &rcc, sizeof rcc);
             gvs_draw(x->gpu, &rcc, rc_srv, rc_smp);
         }
         return;
@@ -3077,28 +3372,25 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
         if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.xvb, 0, (D3D11_MAP)xmode, 0, &xm))) {
             memcpy((uint8_t *)xm.pData + g.xvb_off, x->ext, xb);
             ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)g.xvb, 0);
-            if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb_rc, 0,
-                                                  D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-                memcpy(m.pData, &rcc, sizeof rcc);
-                ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)g.cb_rc, 0);
+            if (cb_same(&s_cbrc_last, g.cb_rc, &rcc, sizeof rcc) ||
+                (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)g.cb_rc, 0,
+                                                  D3D11_MAP_WRITE_DISCARD, 0, &m)) &&
+                 (memcpy(m.pData, &rcc, sizeof rcc), ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)g.cb_rc, 0),
+                  cb_note(&s_cbrc_last, g.cb_rc, &rcc, sizeof rcc), 1))) {
                 ID3D11Buffer *pcb[2];
                 vbs[0] = g.vb; vbs[1] = g.xvb;
                 strs[0] = stride; strs[1] = (UINT)sizeof(Nv2aVertexExt);
                 offs[0] = g.vb_off; offs[1] = g.xvb_off;
                 pcb[0] = g.cb; pcb[1] = g.cb_rc;
-                ID3D11DeviceContext_IASetInputLayout(g.ctx, g.layout_rc);
-                ID3D11DeviceContext_IASetPrimitiveTopology(g.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                st_ia(g.layout_rc, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ID3D11DeviceContext_IASetVertexBuffers(g.ctx, 0, 2, vbs, strs, offs);
-                ID3D11DeviceContext_VSSetShader(g.ctx, g.vs_rc, NULL, 0);
-                ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
+                st_vs(g.vs_rc, g.cb);
                 {   int created = 0;
                     ID3D11PixelShader *ps = rc_get_ps_x(&rcc, &created);
                     if (created) k_note_ps(&rcc, x->gpu);    /* shader keys: this PC's list and the log */
-                    ID3D11DeviceContext_PSSetShader(g.ctx, ps, NULL, 0);
+                    st_ps(ps, pcb, 2);
                 }
-                ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 2, pcb);
-                ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 4, rc_srv);
-                ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 4, rc_smp);
+                st_ps_tex(rc_srv, rc_smp, 4);
                 ID3D11DeviceContext_Draw(g.ctx, count, 0);
                 g.xvb_off += xb;
                 g.vb_off += bytes;
@@ -3110,17 +3402,12 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
         }
         /* a buffer would not map: fall through to the stage-0 draw */
     }
-    ID3D11DeviceContext_IASetInputLayout(g.ctx, g.layout);
-    ID3D11DeviceContext_IASetPrimitiveTopology(g.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    st_ia(g.layout, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_IASetVertexBuffers(g.ctx, 0, 1, &g.vb, &str, &off);
-    ID3D11DeviceContext_VSSetShader(g.ctx, g.vs, NULL, 0);
-    ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
-    ID3D11DeviceContext_PSSetShader(g.ctx, g.ps, NULL, 0);
-    ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
-    if (dc.textured) {
-        ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &srv);
-        ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 1, &smp);
-    }
+    st_vs(g.vs, g.cb);
+    st_ps(g.ps, &g.cb, 1);
+    if (dc.textured)
+        st_ps_tex(&srv, &smp, 1);
     ID3D11DeviceContext_Draw(g.ctx, count, g.vb_off / stride);
     g.vb_off += bytes;
     g.draws++;
@@ -3555,7 +3842,7 @@ static void sampler_dump(const char *path)
         for (i = 0; i < na && shown < 40; i++)
             if (agg[i].tid == th[t].tid) { fprintf(f, "%6.2f%%  %6d  %s\n", 100.0 * agg[i].n / th[t].n, agg[i].n, agg[i].name); shown++; }
     }
-    {   DWORD tids[4]; int nt = nth < 4 ? nth : 4;
+    {   DWORD tids[6]; int nt = nth < 6 ? nth : 6;
         for (t = 0; t < nt; t++) tids[t] = th[t].tid;
         sampler_dump_chains(f, tids, nt);
     }
@@ -3662,8 +3949,8 @@ static void toggle_fullscreen(HWND h)
         SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
                      mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
                      SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        logf_("F11: borderless fullscreen %ldx%ld\n", (long)(mi.rcMonitor.right - mi.rcMonitor.left),
-              (long)(mi.rcMonitor.bottom - mi.rcMonitor.top));
+        logf_("F11: borderless fullscreen %ldx%ld (%lu ms after start)\n", (long)(mi.rcMonitor.right - mi.rcMonitor.left),
+              (long)(mi.rcMonitor.bottom - mi.rcMonitor.top), since_start_ms());
     } else {
         s_fs = 0;
         SetWindowLongA(h, GWL_STYLE, s_fs_style);
@@ -3713,9 +4000,12 @@ static void user_toggle_fullscreen(HWND h)
     last = now;
     toggle_fullscreen(h);
     save_fullscreen_setting(s_fs);
+    aspect_auto_refresh();
     if (s_q_active && s_q_hwnd) {          /* an open overlay is shown again over the new window */
-        ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (!s_ov_swap) {
+            ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         s_q_cw = 0;
         quit_draw();
     }
@@ -3835,6 +4125,20 @@ static void aspect_poschanging(HWND h, WINDOWPOS *p)
 /* The shape was changed in the F1 menu: a normal window keeps its height and takes the new
  * width (less height if that does not fit the screen). Fullscreen, maximised and stretched
  * windows keep their size and the picture is fitted into them. */
+static void aspect_reshape(void);
+/* Auto: the game window may now be on another monitor (moved, fullscreen, display settings changed). */
+static void aspect_auto_refresh(void)
+{
+    int m;
+    if (s_aspect_cfg != NHL_WS_AUTO || !g.hwnd) return;
+    m = aspect_detect();
+    if (m == nhl_ws_mode()) return;
+    nhl_ws_set(m);
+    logf_("aspect: auto -> %s\n", nhl_ws_short(nhl_ws_mode()));
+    aspect_reshape();
+    if (s_q_active) quit_draw();          /* the F1 row shows the new shape */
+}
+
 static void aspect_reshape(void)
 {
     RECT cr;
@@ -3849,7 +4153,6 @@ static void aspect_reshape(void)
     aspect_on_size();
 }
 
-static ID3D11RenderTargetView *s_asp_rtv;
 static ID3D11VertexShader *s_asp_vs;
 static ID3D11PixelShader *s_asp_ps;
 static ID3D11SamplerState *s_asp_smp;
@@ -3875,7 +4178,8 @@ static const char k_hlsl_aspect[] =
 "  for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {\n"
 "    float2 o = ((float2(x, y) + 0.5) / float2(nx, ny) - 0.5) * r;\n"
 "    sum += t0.Sample(s0, (c + o) / src.xy).rgb; }\n"
-"  return float4(sum / (nx * ny), 1.0); }\n";
+"  return float4(sum / (nx * ny), 1.0); }\n"
+"float4 ps_o(V i) : SV_Target { return t0.Sample(s0, i.uv) * src.x; }\n";
 static ID3D11Buffer *s_asp_cb;
 
 static int aspect_init(void)
@@ -3909,9 +4213,93 @@ static int aspect_init(void)
     return !s_asp_fail;
 }
 
+/* The F1/Esc overlay, drawn over the game picture in the back buffer (see s_ov_swap). */
+static ID3D11PixelShader *s_ov_ps;
+static ID3D11BlendState *s_ov_blend;
+static ID3D11Texture2D *s_ov_tex;
+static ID3D11ShaderResourceView *s_ov_srv;
+static int s_ov_tw, s_ov_th, s_ov_fail;
+
+static int ov_gpu_ready(void)
+{
+    const char *e = getenv("RECOMP_OVERLAY_WINDOW");
+    if (e && e[0] == '1') return 0;
+    if (!g.dev || s_ov_fail || !aspect_init()) return 0;
+    if (!s_ov_ps) {
+        ID3DBlob *b = compile_hlsl_src(k_hlsl_aspect, sizeof k_hlsl_aspect - 1, "ps_o", "ps_4_0");
+        D3D11_BLEND_DESC d;
+        memset(&d, 0, sizeof d);
+        d.RenderTarget[0].BlendEnable = TRUE;        /* premultiplied "over" */
+        d.RenderTarget[0].SrcBlend = d.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        d.RenderTarget[0].DestBlend = d.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        d.RenderTarget[0].BlendOp = d.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        d.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (!b || FAILED(ID3D11Device_CreatePixelShader(g.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &s_ov_ps))
+            || FAILED(ID3D11Device_CreateBlendState(g.dev, &d, &s_ov_blend))) {
+            if (s_ov_ps) { ID3D11PixelShader_Release(s_ov_ps); s_ov_ps = NULL; }
+            s_ov_fail = 1;
+            logf_("overlay: GPU setup failed, using the layered window\n");
+        }
+        if (b) ID3D10Blob_Release(b);
+        if (s_ov_fail) return 0;
+    }
+    return 1;
+}
+
+/* Over the back buffer bound to rtv (cw x ch): the overlay picture, when it has that size. */
+static void ov_gpu_draw(ID3D11RenderTargetView *rtv, uint32_t cw, uint32_t ch)
+{
+    st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
+    D3D11_VIEWPORT vp;
+    ID3D11ShaderResourceView *nos = NULL;
+    if (!(s_q_active || s_build_active) || !s_ov_swap || !s_ov_px || (uint32_t)s_ov_w != cw || (uint32_t)s_ov_h != ch) return;
+    if (!s_ov_tex || s_ov_tw != s_ov_w || s_ov_th != s_ov_h) {
+        D3D11_TEXTURE2D_DESC td;
+        if (s_ov_srv) { ID3D11ShaderResourceView_Release(s_ov_srv); s_ov_srv = NULL; }
+        if (s_ov_tex) { ID3D11Texture2D_Release(s_ov_tex); s_ov_tex = NULL; }
+        memset(&td, 0, sizeof td);
+        td.Width = (UINT)s_ov_w; td.Height = (UINT)s_ov_h; td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g.dev, &td, NULL, &s_ov_tex))) { s_ov_tex = NULL; return; }
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g.dev, (ID3D11Resource *)s_ov_tex, NULL, &s_ov_srv))) {
+            ID3D11Texture2D_Release(s_ov_tex); s_ov_tex = NULL; s_ov_srv = NULL; return;
+        }
+        s_ov_tw = s_ov_w; s_ov_th = s_ov_h; s_ov_dirty = 1;
+    }
+    if (s_ov_dirty) {
+        ID3D11DeviceContext_UpdateSubresource(g.ctx, (ID3D11Resource *)s_ov_tex, 0, NULL, s_ov_px, (UINT)s_ov_w * 4, 0);
+        s_ov_dirty = 0;
+    }
+    vp.TopLeftX = vp.TopLeftY = 0.0f;
+    vp.Width = (float)cw; vp.Height = (float)ch;
+    vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+    ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 1, &rtv, NULL);
+    ID3D11DeviceContext_RSSetViewports(g.ctx, 1, &vp);
+    ID3D11DeviceContext_OMSetBlendState(g.ctx, s_ov_blend, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_VSSetShader(g.ctx, s_asp_vs, NULL, 0);
+    {   /* premultiplied: scaling all four channels fades it */
+        D3D11_MAPPED_SUBRESOURCE mp;
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)s_asp_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            float c[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+            c[0] = s_build_active ? s_ov_fade : 1.0f;
+            memcpy(mp.pData, c, sizeof c);
+            ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)s_asp_cb, 0);
+        }
+        ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 1, &s_asp_cb);
+    }
+    ID3D11DeviceContext_PSSetShader(g.ctx, s_ov_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &s_ov_srv);
+    ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 1, &s_asp_smp);
+    ID3D11DeviceContext_Draw(g.ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &nos);
+    ID3D11DeviceContext_OMSetBlendState(g.ctx, NULL, NULL, 0xFFFFFFFFu);
+}
+
 /* Draw r's image, in the chosen shape, into the window-sized back buffer and present. 0: not presented. */
 static int present_aspect(RenderTarget *r)
 {
+    st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
     static int nfail;
     RECT cr;
     uint32_t cw, ch, vw, vh;
@@ -3973,6 +4361,7 @@ static int present_aspect(RenderTarget *r)
     ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 1, &s_asp_smp);
     ID3D11DeviceContext_Draw(g.ctx, 3, 0);
     ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &nos);
+    ov_gpu_draw(s_asp_rtv, cw, ch);
     ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 0, NULL, NULL);
     IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
     s_asp_last = r;
@@ -3986,6 +4375,121 @@ static void aspect_on_size(void)
     s_asp_busy = 1;
     present_aspect(s_asp_last);
     s_asp_busy = 0;
+}
+
+/* "Preparing Shaders": on a first start (or the first after a release grew shader_keys.txt) the
+ * prebuild has real compiling to do, and done behind a running game it made the intro movie stutter.
+ * Then the game opens on this screen instead of its first picture: it fades in from black, a progress
+ * bar runs while every core builds, and it fades back to black, where the game's own boot starts, so
+ * it reads as part of starting up. Esc, Enter, B, Start or a click plays at once and leaves the rest
+ * to the background workers, as before. Once per run; later starts never show it. */
+#define BUILD_FADE_MS 300
+/* The panel is the layered overlay window, drawn by Windows over the still-black game window, and the
+ * game presents nothing meanwhile: on some drivers (AMD's legacy one) creating shaders holds up every
+ * frame of the device for seconds, so a panel drawn by our own GPU did not appear until the build was
+ * done. Its opacity is the fade. */
+static void build_fade_out(void)
+{   /* back to black, where the game's boot begins */
+    DWORD f0 = GetTickCount(), now;
+    float from = s_ov_fade;
+    while ((now = GetTickCount()) - f0 < BUILD_FADE_MS) {
+        s_ov_fade = from * (1.0f - (float)(now - f0) / BUILD_FADE_MS);
+        overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+        Sleep(16);
+        pump_messages();
+    }
+    ShowWindow(s_q_hwnd, SW_HIDE);
+}
+
+/* Between the device and the game's first frame lie the base shaders and the game's own boot, about
+ * five seconds on a first start on a slow laptop, which were a black screen. On a first start the
+ * panel goes up as soon as the device is, at 0 built, and build_screen carries on from it. */
+static void build_screen_early(void)
+{
+    DWORD t0, now;
+    int total;
+    if (!k_first_start_ahead(&total) || !ov_window()) return;
+    s_ov_swap = 0;
+    s_build_skip = 0; s_build_active = 1; s_build_early = 1; s_ov_fade = 0.0f;
+    s_build_done = 0; s_build_total = total;
+    overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+    ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    t0 = GetTickCount();
+    while ((now = GetTickCount()) - t0 < BUILD_FADE_MS) {
+        s_ov_fade = (float)(now - t0) / BUILD_FADE_MS;
+        overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+        Sleep(16);
+        pump_messages();
+    }
+    s_ov_fade = 1.0f;
+    overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+    logf_("shaders: first start, the screen is up (%lu ms after start)\n", since_start_ms());
+}
+
+static void build_screen(RenderTarget *best)
+{
+    static int checked;
+    DWORD t0, shown = 0;
+    int done, total, last = -1, pressed = 0, early = s_build_early;
+    NhlPadState st;
+
+    if (checked || !best) return;
+    checked = 1;
+    s_build_early = 0;
+    if (!k_first_start() || !k_progress(&done, &total) || !ov_window()) {
+        if (early) {                     /* up early, but nothing to build after all */
+            build_fade_out();
+            s_build_active = 0; s_build_skip = 0; s_ov_fade = 1.0f;
+        }
+        return;
+    }
+    s_ov_swap = 0;
+    logf_("shaders: preparing %d of %d (game paused, %lu ms after start)\n", total - done, total, since_start_ms());
+    xbox_InputKeysClear();
+    nhl_input_block = 1; s_unblock_wait = 0;
+    xbox_time_pause_begin();
+    xa2_set_muted(1);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);   /* the panel keeps moving */
+    k_hurry_on();
+    if (!early) { s_build_skip = 0; s_ov_fade = 0.0f; }   /* early: Esc may already have been pressed */
+    s_build_active = 1;
+    s_build_done = done; s_build_total = total;
+    overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+    ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (nhl_pad0_now(&st) == 0 && (st.buttons & 0x3010)) pressed = 1;   /* held already: not a press */
+    t0 = GetTickCount();
+    while (k_progress(&done, &total) && !s_build_skip) {
+        DWORD now = GetTickCount();
+        int fading = !early && now - t0 < BUILD_FADE_MS;
+        s_ov_fade = fading ? (float)(now - t0) / BUILD_FADE_MS : 1.0f;   /* fade in */
+        if (fading || done != last || now - shown > 250) {
+            s_build_done = done; s_build_total = total; last = done; shown = now;
+            overlay_show(NUI_BUILD_W, NUI_BUILD_H, 0.92f, NUI_BUILD_H / 576.0f, 2);
+        }
+        Sleep(16);
+        pump_messages();
+        if (nhl_pad0_now(&st) == 0) {                                  /* B, Start or A: play now */
+            int down = (st.buttons & 0x3010) != 0;
+            if (down && !pressed) s_build_skip = 1;
+            pressed = down;
+        }
+    }
+    s_build_done = s_build_skip ? done : total;
+    build_fade_out();                    /* still paused */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    s_build_active = 0; s_ov_fade = 1.0f;
+    if (s_build_skip) {
+        k_hurry_off();
+        k_progress(&done, &total);
+        logf_("shaders: the player went on after %.1f s, %d of %d built, the rest builds in the background\n",
+              (GetTickCount() - t0) / 1000.0, done, total);
+    } else
+        logf_("shaders: prepared in %.1f s\n", (GetTickCount() - t0) / 1000.0);
+    xa2_set_muted(0);
+    xbox_time_pause_end();
+    s_unblock_wait = 1; s_unblock_t = GetTickCount();     /* neutral pads until the buttons are let go */
 }
 
 static void be_flip(void)
@@ -4007,6 +4511,16 @@ static void be_flip(void)
     }
     s_asp_last = NULL;
     rt_resolve(best);
+    build_screen(best);                  /* first start: before the first picture */
+    s_asp_last = NULL;
+    /* During the boot the game clears a screen to white and flips it with nothing drawn, right after
+     * it sets the video mode; a real Xbox's output is still blank then, so it was never seen. Here it
+     * was a white flash: keep the last picture instead. */
+    if (best && best->bare && g.flips < 600) {
+        static int said;
+        if (!said++) logf_("a bare cleared screen at flip %u kept off the display\n", g.flips);
+        best = NULL;
+    }
 #ifdef NHL_DEBUGLOG
     if (best) {                          /* screenshots of the game image for a DEL mark (bmp, beside the log) */
         char cap[MAX_PATH];
@@ -4138,7 +4652,20 @@ static void be_flip(void)
     /* Paused: the flip does not return, so the game stops here until the overlay closes. */
     pad_unblock_tick();
     pad_open_poll();
-    while (s_q_active) { Sleep(8); pump_messages(); quit_tick(); pad_overlay_poll(); }
+    while (s_q_active) {
+        Sleep(8); pump_messages(); quit_tick(); pad_overlay_poll();
+        /* Keep presenting the last image while paused. In borderless fullscreen Windows can scan the game's
+         * buffer out directly (independent flip, "optimizations for windowed games"); the overlay window is
+         * then only composited after the game presents again, so without this the game pauses with no menu. */
+        if (s_q_active && best && g.swap) {
+            if (s_asp_last || s_ov_swap) {   /* the overlay is drawn by present_aspect, at the window's size */
+                if (!s_asp_busy) { s_asp_busy = 1; present_aspect(s_asp_last ? s_asp_last : best); s_asp_busy = 0; }
+            } else if (ensure_swap(best->w, best->h) && g.back) {
+                ID3D11DeviceContext_CopyResource(g.ctx, (ID3D11Resource *)g.back, (ID3D11Resource *)best->tex);
+                IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
+            }
+        }
+    }
     if (g.log && (g.flips % 300) == 0) {
         logf_("flips=%u t=%.1fs rcdraws=%u specs=%u specfail=%u spec_ms=%llu draws=%u tris=%u textures=%d decodes=%llu uploads=%llu decode_ms=%llu hash_ms=%llu\n",
               g.flips, (GetTickCount() - g.t0) / 1000.0, g.rc_draws, s_nspec, s_spec_fail, (unsigned long long)s_spec_ms, g.draws, g.tris, s_ntex,
@@ -4313,6 +4840,8 @@ static void ab_draw(const Nv2aSurface *s, const Nv2aBatch *b)
         r->gv.nslots = 0; r->gv.hash = g0->hash; r->gv.input_mask = g0->input_mask; r->gv.nidx = g0->nidx;
         r->gv.aa_sx = g0->aa_sx; r->gv.aa_sy = g0->aa_sy; r->gv.fog_mode = g0->fog_mode;
         r->gv.fog_px = g0->fog_px; r->gv.fog_py = g0->fog_py; r->gv.block_bytes = g0->block_bytes;
+        r->gv.const_shared = g0->const_shared;
+        {   extern volatile uint32_t nv2a_gvs_queued; nv2a_gvs_queued++; }   /* the executor's constant sharing */
         r->block_bytes = g0->block_bytes;
         if (!inplace) memcpy(p, g0->block, g0->block_bytes);   /* in place: already there */
     }
@@ -4350,7 +4879,14 @@ static void q_replay_draw(QDraw *r)
     if (r->has_x) {
         r->x.ext = NULL; r->x.rc = r->has_rc ? &r->rc : NULL; r->x.gpu = NULL;
         if (r->next) { r->x.ext = (const Nv2aVertexExt *)p; p += q_al((size_t)r->count * sizeof(Nv2aVertexExt)); }
-        if (r->has_gv) { r->gv.block = p; r->gv.verify_out = NULL; r->gv.verify = 0; r->x.gpu = &r->gv; }
+        if (r->has_gv) {
+            r->gv.block = p; r->gv.verify_out = NULL; r->gv.verify = 0; r->x.gpu = &r->gv;
+            if (!r->gv.const_shared) {                 /* the table later blocks may share: kept whether or not this one draws */
+                memcpy(s_gcs_copy, p + GVS_OFF_CONST, GVS_OFF_ATTR);
+                s_gcs_have = 1;
+                s_gcs_epoch = ~0u;                     /* not in the ring until gvs_draw writes it */
+            }
+        }
         s_wx = &r->x;
     } else
         s_wx = NULL;
@@ -4358,10 +4894,33 @@ static void q_replay_draw(QDraw *r)
     s_wx = NULL;
 }
 
+static DWORD s_idle_pump;
+static HANDLE s_perf_pb_thread, s_perf_gfx_thread;
+static void perf_note_pb_thread(void)
+{
+    s_perf_pb_thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
+}
+static int perf_cycles(uint64_t *pb, uint64_t *gfx)
+{
+    ULONG64 a = 0, b = 0;
+    if (!s_perf_pb_thread || !s_perf_gfx_thread) return 0;
+    QueryThreadCycleTime(s_perf_pb_thread, &a);
+    QueryThreadCycleTime(s_perf_gfx_thread, &b);
+    *pb = a; *gfx = b;
+    return 1;
+}
+
 static DWORD WINAPI gfx_thread_main(LPVOID unused)
 {
-    int spin = 0;
+    int spin = 0, spin_max = 20000;
     (void)unused;
+    s_perf_gfx_thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
+    {   extern void (*nv2a_perf_note_pb_hook)(void); extern int (*nv2a_perf_cycles_hook)(uint64_t *, uint64_t *);
+        nv2a_perf_note_pb_hook = perf_note_pb_thread; nv2a_perf_cycles_hook = perf_cycles;
+    }
+    {   const char *e = getenv("RECOMP_GFX_SPIN");   /* profiling builds: how long to spin for work before sleeping */
+        if (e) spin_max = atoi(e);
+    }
     init_window_and_device();
     MemoryBarrier();
     InterlockedExchange(&s_dev_ready, 1);
@@ -4369,11 +4928,14 @@ static DWORD WINAPI gfx_thread_main(LPVOID unused)
         LONG64 tail = q_tail, head = q_head;
         QHdr *h;
         if (tail == head) {
-            if (++spin < 20000) { YieldProcessor(); continue; }
+            if (++spin < spin_max) { YieldProcessor(); continue; }
             InterlockedExchange(&q_cons_sleep, 1);
-            if (q_head == q_tail) WaitForSingleObject(q_ev_data, 1);
+            if (q_head == q_tail) MsgWaitForMultipleObjects(1, &q_ev_data, FALSE, 1, QS_ALLINPUT);
             InterlockedExchange(&q_cons_sleep, 0);
             spin = 0;
+            /* Waiting for the game (it is loading): keep answering the window, or Windows marks it "not
+             * responding" after 5 s, shows the taskbar over it and swaps in a white ghost window. */
+            if (GetTickCount() - s_idle_pump > 15) { s_idle_pump = GetTickCount(); pump_messages(); }
             continue;
         }
         spin = 0;
@@ -4438,6 +5000,7 @@ static void be_blit(uint32_t src_va, uint32_t dst_va, uint32_t w, uint32_t h)
     rt_resolve(s);
     ID3D11DeviceContext_CopyResource(g.ctx, (ID3D11Resource *)d->tex, (ID3D11Resource *)s->tex);
     d->uses = 1;    /* keep it out of the eviction of unused entries */
+    d->bare = s->bare;
     logf_("blit 0x%08X -> 0x%08X %ux%u flip %u\n", src_va, dst_va, w, h, g.flips);
 }
 

@@ -117,6 +117,22 @@ static char *sk_read_file(const char *path){
 /* ---- building ------------------------------------------------------------------- */
 static SkLines sk_queue;static unsigned sk_next,sk_built_v,sk_built_q;
 static int sk_parallel;static Uint64 sk_started;static int sk_done_logged;
+/* The "Preparing Shaders" screen (gl_overlay.inc build_screen), as on Windows. hitz_prebuilt.txt, beside this
+ * PC's list, holds the hashes of every key of a prebuild that ran to the end; starter-list keys in neither file
+ * mean a first start (or the first after a release grew shader_keys.txt). */
+static unsigned sk_missing,sk_total,sk_pending;static int sk_hurry;static char sk_prebuilt[4096];
+static void sk_write_prebuilt(void){
+    FILE *f;if(!sk_prebuilt[0]||(f=fopen(sk_prebuilt,"w"))==NULL)return;
+    fputs("# HZP1 shader prebuild finished for these keys (hashes)\n",f);
+    for(unsigned i=0;i<sk_queue.n;i++)fprintf(f,"%016llx\n",(unsigned long long)sk_hash(sk_queue.line[i]));
+    fclose(f);
+}
+/* 1 while the prebuild runs; *done of *total keys finished. */
+static int sk_progress(int *done,int *total){
+    int d=(int)sk_next-(int)sk_pending;if(d<0)d=0;if(d>(int)sk_total)d=(int)sk_total;
+    *done=sk_done_logged?(int)sk_total:d;*total=(int)sk_total;return !sk_done_logged;
+}
+static int sk_first_start(void){return sk_missing>=10&&!sk_done_logged;}
 /* Starts the build of one key (sk_defer: no waiting for the result). */
 static void sk_apply(char *line){
     static Nv2aGpuVs e;char *p,*q;
@@ -160,10 +176,12 @@ static void sk_poll(void){
         GLint done=1;if(sk_parallel)glGetProgramiv(p->id,GL_COMPLETION_STATUS_KHR,&done);
         if(done){GLuint keep=program;program_finish(p);if(keep!=program){program=keep;glUseProgram(keep);}}else pending++;}
     /* Top up: a few builds in flight (with parallel compile), or a couple per flip (without). */
-    unsigned start=sk_parallel?(pending<SK_IN_FLIGHT?SK_IN_FLIGHT-pending:0):2;
+    unsigned in_flight=sk_hurry?SK_IN_FLIGHT*4:SK_IN_FLIGHT;   /* the screen is up: keep every compiler thread busy */
+    unsigned start=sk_parallel?(pending<in_flight?in_flight-pending:0):(sk_hurry?8:2);
+    sk_pending=pending;
     if(start&&sk_next<sk_queue.n){
         prewarm_replaying=1;sk_defer=sk_parallel;
-        while(start--&&sk_next<sk_queue.n)sk_apply(sk_queue.line[sk_next++]);
+        while(start--&&sk_next<sk_queue.n){sk_apply(sk_queue.line[sk_next++]);if(sk_parallel)sk_pending++;}
         sk_defer=0;prewarm_replaying=0;
         if(!sk_parallel)for(unsigned i=0;i<program_count;i++)program_finish(&programs[i]);
         pending=1;
@@ -172,6 +190,7 @@ static void sk_poll(void){
         sk_done_logged=1;
         fprintf(stderr,"[GL] shader prebuild: %u vertex + %u combiner programs built, done %.1f s after start-up\n",
             sk_built_v,sk_built_q,(SDL_GetPerformanceCounter()-sk_started)/(double)SDL_GetPerformanceFrequency());
+        sk_pending=0;sk_write_prebuilt();
         sk_free(&sk_queue);
     }
 }
@@ -190,8 +209,23 @@ static void prewarm_load(void){
     for(int l=0;l<4;l++)for(unsigned i=0;i<order[l]->n;i++)
         if(sk_set_add(&seen,&seen_cap,&seen_n,sk_hash(order[l]->line[i])))sk_push(&sk_queue,order[l]->line[i]);
     free(seen);
-    fprintf(stderr,"[GL] shader prebuild: %u keys from shader_keys.txt, %u from this PC, %u to build in the background%s\n",
-        sk_known_n,mv.n+mq.n,sk_queue.n,sk_parallel?" (driver compiler threads)":"");
+    sk_total=sk_queue.n;
+    if(path&&*path){   /* first start? starter keys neither in this PC's list nor in a finished prebuild */
+        const char *sl=strrchr(path,'/');size_t dl=sl?(size_t)(sl-path)+1:0;
+        if(dl+32<sizeof sk_prebuilt){memcpy(sk_prebuilt,path,dl);strcpy(sk_prebuilt+dl,"hitz_prebuilt.txt");}
+        uint64_t *mine=NULL;unsigned mc=0,mn=0;
+        for(unsigned i=0;i<mv.n;i++)sk_set_add(&mine,&mc,&mn,sk_hash(mv.line[i]));
+        for(unsigned i=0;i<mq.n;i++)sk_set_add(&mine,&mc,&mn,sk_hash(mq.line[i]));
+        char *pb=sk_prebuilt[0]?sk_read_file(sk_prebuilt):NULL;
+        for(char *s=pb;s&&*s;){char *e;unsigned long long h=strtoull(s,&e,16);if(e!=s&&h)sk_set_add(&mine,&mc,&mn,(uint64_t)h);
+            s=strchr(e,'\n');if(s)s++;}
+        free(pb);
+        for(unsigned i=0;i<sv.n;i++)if(!sk_set_has(mine,mc,sk_hash(sv.line[i])))sk_missing++;
+        for(unsigned i=0;i<sq.n;i++)if(!sk_set_has(mine,mc,sk_hash(sq.line[i])))sk_missing++;
+        free(mine);
+    }
+    fprintf(stderr,"[GL] shader prebuild: %u keys from shader_keys.txt, %u from this PC, %u to build in the background%s, %u never built here\n",
+        sk_known_n,mv.n+mq.n,sk_queue.n,sk_parallel?" (driver compiler threads)":"",sk_missing);
     /* This PC's list, rewritten in the current format (duplicates dropped); what the starter list lacks goes to the log. */
     if(path&&*path&&(prewarm_out=fopen(path,"w"))!=NULL){
         seen=NULL;seen_cap=seen_n=0;SkLines *mine[2]={&mv,&mq};

@@ -24,11 +24,16 @@ static uint32_t s_ngspec, s_gspec_fail, s_gspec_ms;
 static ID3D11Buffer *s_gring, *s_gcb, *s_so_buf, *s_so_stage;
 static ID3D11ShaderResourceView *s_gring_srv;
 static uint32_t s_gring_off;
+/* The constant table: where the last one written to the ring is (valid until the ring is discarded: s_gring_epoch),
+ * and a copy of the last one the executor sent (q_replay_draw), for a shared block after a discard. */
+static uint32_t s_gring_epoch, s_gcs_off, s_gcs_epoch = ~0u;
+static uint8_t s_gcs_copy[GVS_OFF_ATTR];
+static int s_gcs_have;
 static int s_gstate;                  /* 0 not tried, 1 ready, -1 unavailable */
 static unsigned long s_gdraws, s_gverts, s_gmapfail, s_gbytes;
 
 typedef struct {
-    uint32_t gbase, pad0;
+    uint32_t gbase, cbase;                /* the block, and its constant table (an earlier block's when shared) */
     float    aa_sx, aa_sy;
     uint32_t fog_mode;
     float    fog_px, fog_py, pad1;
@@ -130,18 +135,35 @@ static char *gvs_assemble(const char *body, int verify, size_t *len)
  * what a program the GPU path cannot draw takes anyway. */
 typedef struct { GvsSpec *sp; char *src; size_t len; } GvsJob;
 
+/* Each new program is compiled on a thread-pool thread. A burst of them (the start-up prebuild queues ~20
+ * at once) ran as many compiles side by side at normal priority, which on a 2-core laptop starved the game,
+ * the shader screen and the desktop for seconds: at most one per core now, below normal priority. */
+static HANDLE s_gvs_slots;
 static DWORD WINAPI gvs_job_main(LPVOID arg)
 {
     GvsJob *j = (GvsJob *)arg;
-    ID3DBlob *blob = compile_hlsl_src(j->src, j->len, "vs_gpu", "vs_5_0");
+    ID3DBlob *blob;
     ID3D11VertexShader *vs = NULL;
+    int pri = GetThreadPriority(GetCurrentThread());
 
+    if (!s_gvs_slots) {
+        SYSTEM_INFO si;
+        HANDLE h;
+        GetSystemInfo(&si);
+        h = CreateSemaphoreA(NULL, si.dwNumberOfProcessors ? (LONG)si.dwNumberOfProcessors : 1, 64, NULL);
+        if (h && InterlockedCompareExchangePointer((PVOID *)&s_gvs_slots, h, NULL) != NULL) CloseHandle(h);
+    }
+    if (s_gvs_slots) WaitForSingleObject(s_gvs_slots, INFINITE);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    blob = compile_hlsl_src(j->src, j->len, "vs_gpu", "vs_5_0");
     if (blob) {
         if (FAILED(ID3D11Device_CreateVertexShader(g.dev, ID3D10Blob_GetBufferPointer(blob),
                                                    ID3D10Blob_GetBufferSize(blob), NULL, &vs)))
             vs = NULL;
         ID3D10Blob_Release(blob);
     }
+    SetThreadPriority(GetCurrentThread(), pri);
+    if (s_gvs_slots) ReleaseSemaphore(s_gvs_slots, 1, NULL);
     free(j->src);
     j->sp->vs = vs;
     MemoryBarrier();
@@ -345,17 +367,29 @@ static int gvs_draw(const Nv2aGpuVs *gv, const RcConsts *rcc,
 
     sp = gvs_get(gv, gv->verify);
     if (!sp || bb > GVS_RING_BYTES) return 0;
+    if (gv->const_shared && !s_gcs_have) return 0;          /* cannot happen: the table it shares never arrived */
     if (s_gring_off + bb > GVS_RING_BYTES) s_gring_off = 0, mode = D3D11_MAP_WRITE_DISCARD;
     else mode = s_gring_off ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD;
     if (FAILED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)s_gring, 0, (D3D11_MAP)mode, 0, &m))) {
         s_gmapfail++;
         return 0;
     }
-    memcpy((uint8_t *)m.pData + s_gring_off, gv->block, gv->block_bytes);
-    ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)s_gring, 0);
-
+    if (mode == D3D11_MAP_WRITE_DISCARD) s_gring_epoch++;
     memset(&gc, 0, sizeof gc);
     gc.gbase = s_gring_off;
+    if (!gv->const_shared) {
+        memcpy((uint8_t *)m.pData + s_gring_off, gv->block, gv->block_bytes);
+        s_gcs_off = s_gring_off; s_gcs_epoch = s_gring_epoch;
+    } else {
+        memcpy((uint8_t *)m.pData + s_gring_off + GVS_OFF_ATTR, gv->block + GVS_OFF_ATTR, gv->block_bytes - GVS_OFF_ATTR);
+        if (s_gcs_epoch != s_gring_epoch) {               /* the ring was discarded since: write the table again */
+            memcpy((uint8_t *)m.pData + s_gring_off, s_gcs_copy, GVS_OFF_ATTR);
+            s_gcs_off = s_gring_off; s_gcs_epoch = s_gring_epoch;
+        }
+    }
+    gc.cbase = s_gcs_off;
+    ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)s_gring, 0);
+
     gc.aa_sx = gv->aa_sx; gc.aa_sy = gv->aa_sy;
     gc.fog_mode = gv->fog_mode; gc.fog_px = gv->fog_px; gc.fog_py = gv->fog_py;
     if (FAILED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)s_gcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
@@ -365,18 +399,20 @@ static int gvs_draw(const Nv2aGpuVs *gv, const RcConsts *rcc,
     s_gring_off += bb;
     s_gbytes += gv->block_bytes;
 
-    ID3D11DeviceContext_IASetInputLayout(g.ctx, NULL);
-    ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
-    ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 2, 1, &s_gcb);
-    ID3D11DeviceContext_VSSetShaderResources(g.ctx, 0, 1, &s_gring_srv);
-    if (gv->verify) gvs_verify_run(sp, gv);
-    ID3D11DeviceContext_IASetPrimitiveTopology(g.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext_VSSetShader(g.ctx, sp->vs, NULL, 0);
+    if (gv->verify) {                    /* binds stream-out state of its own */
+        ID3D11DeviceContext_IASetInputLayout(g.ctx, NULL);
+        ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 0, 1, &g.cb);
+        ID3D11DeviceContext_VSSetConstantBuffers(g.ctx, 2, 1, &s_gcb);
+        ID3D11DeviceContext_VSSetShaderResources(g.ctx, 0, 1, &s_gring_srv);
+        gvs_verify_run(sp, gv);
+        st_reset();
+    }
+    st_ia(NULL, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    st_vs(sp->vs, g.cb);
+    st_vs_gvs(s_gcb, s_gring_srv);
     pcb[0] = g.cb; pcb[1] = g.cb_rc;
-    ID3D11DeviceContext_PSSetShader(g.ctx, rc_get_ps(rcc), NULL, 0);
-    ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 2, pcb);
-    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 4, rc_srv);
-    ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 4, rc_smp);
+    st_ps(rc_get_ps(rcc), pcb, 2);
+    st_ps_tex(rc_srv, rc_smp, 4);
     ID3D11DeviceContext_Draw(g.ctx, gv->nidx, 0);
     s_gdraws++;
     s_gverts += gv->nidx;

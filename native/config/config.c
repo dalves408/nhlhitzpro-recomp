@@ -36,8 +36,8 @@ static const int V_RES[] = { 1, 2, 3, 4, 5 };
 static const char *const T_OFFON[] = { "Off", "On" };
 static const int V_OFFON[] = { 0, 1 };
 static const char *const T_STRETCH[] = { "Off (keeps shape)", "On (fills window)" };
-static const char *const T_ASPECT[] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
-static const int V_ASPECT[] = { 0, 1, 2, 3 };
+static const char *const T_ASPECT[] = { "Auto (match screen)", "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };
+static const int V_ASPECT[] = { 4, 0, 1, 2, 3 };   /* 4 = Auto (widescreen.h NHL_WS_AUTO), the default */
 static const char *const T_FPS[] = { "30", "60 (original)", "120", "144", "240" };
 static const int V_FPS[] = { 30, 60, 120, 144, 240 };
 static const char *const T_AA[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
@@ -49,7 +49,7 @@ static const int V_ANISO[] = { 1, 2, 4, 8, 16 };
 static const VideoOpt VIDEO[NVIDEO] = {
     { "Render scale",       "resolution_scale", 5, T_RES,     V_RES,    0 },
     { "Fullscreen",         "fullscreen",       2, T_OFFON,   V_OFFON,  1 },
-    { "Aspect ratio",       "aspect",           4, T_ASPECT,  V_ASPECT, 0 },
+    { "Aspect ratio",       "aspect",           5, T_ASPECT,  V_ASPECT, 0 },
     { "Stretch image",      "stretch",          2, T_STRETCH, V_OFFON,  0 },
     { "VSync",              "vsync",            2, T_OFFON,   V_OFFON,  0 },
     { "Frame rate",         "frame_rate",       5, T_FPS,     V_FPS,    1 },

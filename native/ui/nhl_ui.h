@@ -69,6 +69,10 @@ typedef struct {
 void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits);
 /* The Esc prompt (NUI_QUIT_W x NUI_QUIT_H, transparent around it). sel: 0 = No, 1 = Yes. */
 void nui_quit(NuiCanvas *c, int sel, NuiHits *hits);
+/* The first-start shader build (NUI_BUILD_W x NUI_BUILD_H, transparent around it). */
+#define NUI_BUILD_W 520
+#define NUI_BUILD_H 330
+void nui_build(NuiCanvas *c, int done, int total);
 
 /* ---- the controls page's keys --------------------------------------------------------------------- */
 extern const int nui_key_order[NUI_KEYS];          /* screen position -> keymap action */

@@ -74,11 +74,11 @@ def key_name(vk):
 T_RES = ["1x  640x480 (Native)", "2x  1280x960", "3x  1920x1440", "4x  2560x1920", "5x  3200x2400"]
 T_OFFON = ["Off", "On"]
 T_STRETCH = ["Off (keeps shape)", "On (fills window)"]
-T_ASPECT = ["4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide"]
+T_ASPECT = ["Auto (match screen)", "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide"]
 T_FPS = ["30", "60 (original)", "120", "144", "240"]
 T_AA = ["Off", "2x MSAA", "4x MSAA", "8x MSAA"]
 T_ANISO = ["Off", "2x", "4x", "8x", "16x"]
-V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240]; V_AA = [1, 2, 4, 8]; V_ANISO = [1, 2, 4, 8, 16]; V_ASPECT = [0, 1, 2, 3]
+V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240]; V_AA = [1, 2, 4, 8]; V_ANISO = [1, 2, 4, 8, 16]; V_ASPECT = [4, 0, 1, 2, 3]   # 4 = Auto, the default
 # label, key, texts, values, default index, available on Linux
 VIDEO = [
     ("Render scale", "resolution_scale", T_RES, V_RES, 0, True),
