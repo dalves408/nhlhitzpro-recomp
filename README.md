@@ -150,7 +150,7 @@ Press **F1** (or hold Back and press Start on controller 1) at any time. The gam
 | **Stretch image** | Off keeps the chosen shape; on fills the window, stretched |
 | **VSync** | On by default: it keeps a fast camera pan smooth. Turn it off to measure frame rates |
 | **Frame Rate** | 30, 60, 120, 144 or 240 fps (the intro movies always run at 60) |
-| **Anti-aliasing** | Off, 2x, 4x or 8x MSAA |
+| **SMAA anti-aliasing** | On / off: SMAA at its Ultra quality preset smooths jagged edges. A setting of 2x, 4x or 8x MSAA from an older version starts as on |
 | **Anisotropic filter** | Off up to 16x |
 | **Hi-res textures** | Turns the texture pack on or off while you play |
 
@@ -238,4 +238,5 @@ Work that is not part of the releases lives on its own branches:
 ## Credits and legal
 
 - [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) by sp00nz and contributors (MIT; some runtime parts LGPL-2.1, see its NOTICE). Some files in `native/overrides/` are modified copies of its files (xemu-derived parts are LGPL-2.1).
+- [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT): the anti-aliasing shader and its lookup tables, in `native/third_party/smaa/`.
 - NHL Hitz Pro is © Midway. This project is not affiliated with or endorsed by Midway, the NHL or the NHLPA, and distributes none of their content. The screenshots show the game running from a user's own disc; the names and logos in them belong to their owners. The banner, icon and installer art were made for this project.

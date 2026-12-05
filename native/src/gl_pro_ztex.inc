@@ -40,7 +40,7 @@ static GLuint zeta_as_texture(const Nv2aTexture *t)
         ztex_slots[slot].w=w;ztex_slots[slot].h=h;
     }
     ztex_slots[slot].va=t->offset;
-    unsigned multi=msaa>1;
+    const unsigned multi=0;   /* the render targets are single-sample (SMAA replaced MSAA) */
     GLuint *pack=&ztex_program[multi];
     if(!*pack){
         static const char *vs="#version 330 core\n"
@@ -86,8 +86,8 @@ static GLuint zeta_as_texture(const Nv2aTexture *t)
     unsigned bit=multi?2u:1u;
     if(!(reported&bit)){
         reported|=bit;
-        fprintf(stderr,"[GL-ZTEX] %08X %ux%u at flip %llu (%dx samples)\n",
-                t->offset,w,h,(unsigned long long)flips,msaa);
+        fprintf(stderr,"[GL-ZTEX] %08X %ux%u at flip %llu\n",
+                t->offset,w,h,(unsigned long long)flips);
     }
     return color;
 }

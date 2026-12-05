@@ -111,12 +111,6 @@ static void hitz_set_window_icon(SDL_Window *win)
 }
 
 typedef struct { uint32_t va,w,h,format; GLuint fbo,color,depth,attached_depth; int attached_depth_texture; unsigned uses; GLuint msfbo,mscolor; int ms,dirty; } Target;
-/* JOJO item 18: MSAA as in backend_d3d11.c. With msaa>1 every render target is
- * drawn into a multisampled colour+depth framebuffer (msfbo) and resolved into
- * its single-sample texture (fbo/color) before anything reads it: sampling it
- * as a texture, a surface blit, a capture or the present. settings.ini
- * [display] msaa (1 off, 2, 4, 8) or RECOMP_GL_MSAA; off by default. */
-static int msaa=1,msaa_want=1;
 typedef struct { Nv2aTexture key; uint64_t hash; GLuint id; uint64_t used;
     unsigned char *snapshot;size_t snapshot_size;int valid,pack_index;uint64_t watch_epoch;uint64_t memo_gen; } Texture;
 /* Texture memo: a texture verified unchanged stays trusted until the title can have
@@ -150,7 +144,7 @@ static size_t vertex_cap;
 static uint32_t *pixels;
 static size_t pixel_cap;
 static FILE *frame_csv;
-static unsigned scale=1,scale_want=0;   /* item 27: F1 Render Scale is applied after the frame, like MSAA */
+static unsigned scale=1,scale_want=0;   /* item 27: F1 Render Scale is applied after the frame */
 static unsigned sampled_mips=1;
 static float anisotropy=1;
 static HitzGlPackStats last_pack_stats;
@@ -406,22 +400,13 @@ static Target *target_format(const Nv2aSurface *s,uint32_t format)
     glTexImage2D(GL_TEXTURE_2D,0,internal,r->w*scale,r->h*scale,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glGenRenderbuffers(1,&r->depth);glBindRenderbuffer(GL_RENDERBUFFER,r->depth);
-    if(msaa>1)glRenderbufferStorageMultisample(GL_RENDERBUFFER,msaa,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
-    else glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
     glGenFramebuffers(1,&r->fbo);framebuffer_bind(r->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,r->color,0);
-    if(msaa>1){
-        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)fatal("framebuffer incomplete");
-        glGenRenderbuffers(1,&r->mscolor);glBindRenderbuffer(GL_RENDERBUFFER,r->mscolor);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER,msaa,internal,r->w*scale,r->h*scale);
-        glGenFramebuffers(1,&r->msfbo);framebuffer_bind(r->msfbo);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,r->mscolor);
-        r->ms=msaa;
-    }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,r->depth);
     r->attached_depth=r->depth;
     if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)fatal("framebuffer incomplete");
-    fprintf(stderr,"[GL-RT] %08X %ux%u format=%u msaa=%d\n",r->va,r->w,r->h,format,r->ms?r->ms:1);
+    fprintf(stderr,"[GL-RT] %08X %ux%u format=%u\n",r->va,r->w,r->h,format);
     return r;
 }
 static Target *target(const Nv2aSurface *s){return target_format(s,nv2a_pbx_surface_color_format());}
@@ -442,20 +427,13 @@ static void bind_target(Target *r,uint32_t zeta)
         if(slot<0)for(int i=0;i<32;i++)if(!depths[i].depth){slot=i;depths[i].va=zeta;depths[i].w=r->w;depths[i].h=r->h;
             if(readable){
                 glGenTextures(1,&depths[i].depth);
-                if(msaa>1){
-                    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE,depths[i].depth);
-                    glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE,msaa,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale,GL_TRUE);
-                    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE,0);
-                }else{
-                    texture_bind(depths[i].depth);
-                    glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale,0,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,NULL);
-                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-                }
+                texture_bind(depths[i].depth);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale,0,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,NULL);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
             }else{
                 glGenRenderbuffers(1,&depths[i].depth);glBindRenderbuffer(GL_RENDERBUFFER,depths[i].depth);
-                if(msaa>1)glRenderbufferStorageMultisample(GL_RENDERBUFFER,msaa,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
-                else glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
+                glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,r->w*scale,r->h*scale);
             }
             break;
         }
@@ -463,8 +441,7 @@ static void bind_target(Target *r,uint32_t zeta)
     }
     framebuffer_bind(r->ms?r->msfbo:r->fbo);r->dirty=1;
     if(r->attached_depth!=depth||r->attached_depth_texture!=readable){
-        if(readable)glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,
-            msaa>1?GL_TEXTURE_2D_MULTISAMPLE:GL_TEXTURE_2D,depth,0);
+        if(readable)glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_TEXTURE_2D,depth,0);
         else glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,depth);
         r->attached_depth=depth;r->attached_depth_texture=readable;
     }
@@ -713,6 +690,7 @@ static void draw(const Nv2aSurface *s,const Nv2aBatch *b)
     r->uses++;draws++;
 }
 static void textures_flush(void){for(int i=0;i<1024;i++)textures[i].valid=0;}   /* item 26: re-upload, re-look-up pack */
+#include "gl_smaa.inc"
 #include "gl_overlay.inc"
 static void events(void)
 {
@@ -754,7 +732,9 @@ static void flip(void)
     if(r)resolve(r);
     if(r){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);int vw,vh;ov_fit_image(w,h,&vw,&vh);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);bound_framebuffer=~0u;glDisable(GL_SCISSOR_TEST);glColorMask(1,1,1,1);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);state_valid=0;
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,r->fbo);glBlitFramebuffer(0,0,r->w*scale,r->h*scale,(w-vw)/2,(h+vh)/2,(w+vw)/2,(h-vh)/2,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        GLuint shown=smaa_apply(r);   /* r itself unless F1 SMAA is on */
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,shown);glBlitFramebuffer(0,0,r->w*scale,r->h*scale,(w-vw)/2,(h+vh)/2,(w+vw)/2,(h-vh)/2,GL_COLOR_BUFFER_BIT,GL_LINEAR);
         const char *dump=getenv("RECOMP_GL_CAPTURE_PREFIX"),*every=getenv("RECOMP_GL_CAPTURE_EVERY");
         if(!dump)dump=getenv("RECOMP_FB_DUMP");if(!every)every=getenv("RECOMP_FB_WINDOW_DUMP_EVERY");
         if(dump&&every&&atoi(every)>0&&flips%(unsigned)atoi(every)==0){
@@ -812,16 +792,17 @@ static void flip(void)
         if(getenv("RECOMP_PERF_LOG")&&watch_on>0)fprintf(stderr,"[GL] texture watch max_aliases=%u maps=%u\n",watch_max_aliases,watch_nmaps);
         title_flips=flips+1;title_draws=0;last_report=now;if(frame_csv)fflush(frame_csv);
     }
-    if(scale_want&&scale_want!=scale){unsigned was=scale;scale=scale_want;msaa=-msaa;   /* force the target rebuild below */
+    int rebuild=0;
+    if(scale_want&&scale_want!=scale){unsigned was=scale;scale=scale_want;rebuild=1;   /* the targets are rebuilt below */
         if((was>=2)!=(scale>=2)){if(scale<2)hitz_gl_pack_set_live(0),hitz_gl_pack_set_live(s_hires);}   /* pack starts/stops being used */
         textures_flush();   /* any live scale change: guest tex cache may alias prior RT sizes */
         fprintf(stderr,"[GL-SCALE] %ux (%ux%u)\n",scale,640*scale,480*scale);}
-    if(msaa_want!=msaa){
+    if(rebuild){
         /* flip() present binds GL_READ_FRAMEBUFFER to the guest color FBO and may leave
          * RT color textures bound for sampling. Deleting those names while still bound is
          * GL undefined behaviour; drivers can recycle the IDs and present then alternates
-         * good/bad frames (FPS-locked flicker) after a live Render Scale or MSAA change.
-         * Unbind before delete. Shared path for both scale (via msaa=-msaa) and MSAA. */
+         * good/bad frames (FPS-locked flicker) after a live Render Scale change.
+         * Unbind before delete. */
         glBindFramebuffer(GL_FRAMEBUFFER,0);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
@@ -839,7 +820,7 @@ static void flip(void)
         ztex_reset();
         for(unsigned i=0;i<4;i++){bound_textures[i]=~0u;bound_samplers[i]=~0u;}
         bound_framebuffer=~0u;state_valid=0;viewport_w=viewport_h=0;program=0;
-        msaa=msaa_want;fprintf(stderr,"[GL-MSAA] %dx\n",msaa);}
+    }
     for(int i=0;i<32;i++)targets[i].uses=0;flips++;draws=0;last_present=now;
     draw_ticks=hash_ticks=decode_ticks=hashed_bytes=decode_count=upload_count=cpu_vertices=gpu_vertices=0;
     watch_skips=watch_skip_bytes=watch_fallbacks=0;

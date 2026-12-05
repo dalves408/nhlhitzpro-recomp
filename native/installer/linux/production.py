@@ -36,7 +36,7 @@ def ensure_settings(destination, data=None):
         with (user_data / 'settings.ini').open('x') as output:
             output.write(
                 '[display]\nresolution_scale=1\nfullscreen=1\nstretch=0\nvsync=1\n'
-                'frame_rate=60\nmsaa=1\nanisotropy=1\n\n'
+                'frame_rate=60\nsmaa=0\nanisotropy=1\n\n'
                 '[textures]\nenabled=0\nrink=1\nlogos=1\njerseys=1\nglow=1\nother=1\n')
     except FileExistsError:
         pass

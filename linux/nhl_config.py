@@ -76,9 +76,8 @@ T_OFFON = ["Off", "On"]
 T_STRETCH = ["Off (keeps shape)", "On (fills window)"]
 T_ASPECT = ["Auto (match screen)", "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide"]
 T_FPS = ["30", "60 (original)", "120", "144", "240"]
-T_AA = ["Off", "2x MSAA", "4x MSAA", "8x MSAA"]
 T_ANISO = ["Off", "2x", "4x", "8x", "16x"]
-V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240]; V_AA = [1, 2, 4, 8]; V_ANISO = [1, 2, 4, 8, 16]; V_ASPECT = [4, 0, 1, 2, 3]   # 4 = Auto, the default
+V_RES = [1, 2, 3, 4, 5]; V_OFFON = [0, 1]; V_FPS = [30, 60, 120, 144, 240]; V_ANISO = [1, 2, 4, 8, 16]; V_ASPECT = [4, 0, 1, 2, 3]   # 4 = Auto, the default
 # label, key, texts, values, default index, available on Linux
 VIDEO = [
     ("Render scale", "resolution_scale", T_RES, V_RES, 0, True),
@@ -87,7 +86,7 @@ VIDEO = [
     ("Stretch image", "stretch", T_STRETCH, V_OFFON, 0, True),
     ("VSync", "vsync", T_OFFON, V_OFFON, 0, True),
     ("Frame rate", "frame_rate", T_FPS, V_FPS, 1, True),
-    ("Anti-aliasing", "msaa", T_AA, V_AA, 0, True),
+    ("SMAA anti-aliasing", "smaa", T_OFFON, V_OFFON, 0, True),
     ("Anisotropic filter", "anisotropy", T_ANISO, V_ANISO, 0, True),
 ]
 TEX = [("enabled", "Hi-res textures", 0), ("rink", "Rink", 1), ("logos", "Logos", 1),
@@ -98,7 +97,7 @@ TEX_URL = "https://github.com/dalves408/nhlhitzpro-recomp/releases/tag/textures-
 VIDEO_HELP = ["The size the game is drawn at. 1x is the Xbox's 640x480.", "Starts the game in a full-screen window.",
               "Widescreen shows more rink. Menus keep their shape.",
               "Fills the window instead of keeping the picture's shape.", "Waits for the screen, which stops tearing.",
-              "Above 60 the game is smoother at the same speed.", "Smooths jagged edges.",
+              "Above 60 the game is smoother at the same speed.", "Smooths jagged edges (SMAA, Ultra quality).",
               "Keeps the ice and boards sharp at an angle."]
 # The controls page, as native/ui/nhl_ui.c: heading, keymap id, button badge, label with the puck, without it
 _LEFT = [("MOVE", "lstick_up", "", "Move up", ""), ("", "lstick_down", "", "Move down", ""),
@@ -165,6 +164,9 @@ class App:
         for n, (label, key, texts, values, d, ok) in enumerate(VIDEO):
             try: self.vsel[n] = nearest(values, cp.getint("display", key))
             except Exception: self.vsel[n] = d
+            if key == "smaa" and not cp.has_option("display", key) and cp.has_option("display", "msaa"):
+                try: self.vsel[n] = 1 if cp.getint("display", "msaa") > 1 else 0   # an older file: any MSAA is SMAA on
+                except Exception: pass
             if key == "frame_rate" and cp.has_option("display", key) and not 0 < cp.getint("display", key) <= 240:
                 self.vsel[n] = 4      # the old "Uncapped" (0 or 360) is now 240
         for n, (key, label, d) in enumerate(TEX):

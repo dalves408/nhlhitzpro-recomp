@@ -40,8 +40,6 @@ static const char *const T_ASPECT[] = { "Auto (match screen)", "4:3 (original)",
 static const int V_ASPECT[] = { 4, 0, 1, 2, 3 };   /* 4 = Auto (widescreen.h NHL_WS_AUTO), the default */
 static const char *const T_FPS[] = { "30", "60 (original)", "120", "144", "240" };
 static const int V_FPS[] = { 30, 60, 120, 144, 240 };
-static const char *const T_AA[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
-static const int V_AA[] = { 1, 2, 4, 8 };
 static const char *const T_ANISO[] = { "Off", "2x", "4x", "8x", "16x" };
 static const int V_ANISO[] = { 1, 2, 4, 8, 16 };
 
@@ -53,7 +51,7 @@ static const VideoOpt VIDEO[NVIDEO] = {
     { "Stretch image",      "stretch",          2, T_STRETCH, V_OFFON,  0 },
     { "VSync",              "vsync",            2, T_OFFON,   V_OFFON,  0 },
     { "Frame rate",         "frame_rate",       5, T_FPS,     V_FPS,    1 },
-    { "Anti-aliasing",      "msaa",             4, T_AA,      V_AA,     0 },
+    { "SMAA anti-aliasing", "smaa",             2, T_OFFON,   V_OFFON,  0 },
     { "Anisotropic filter", "anisotropy",       5, T_ANISO,   V_ANISO,  0 },
 };
 
@@ -66,7 +64,7 @@ static const char *const VIDEO_HELP[NVIDEO] = {
     "Fills the window instead of keeping the picture's shape.",
     "Waits for the screen, which stops tearing.",
     "Above 60 the game is smoother at the same speed.",
-    "Smooths jagged edges.",
+    "Smooths jagged edges (SMAA, Ultra quality).",
     "Keeps the ice and boards sharp at an angle." };
 
 #define NTEXCAT 5
@@ -142,6 +140,10 @@ static void load_video(void)
     for (i = 0; i < NVIDEO; i++) {
         int v = (int)GetPrivateProfileIntA("display", VIDEO[i].key, -1000, path);
         int pick = VIDEO[i].def;
+        if (v == -1000 && !strcmp(VIDEO[i].key, "smaa")) {   /* an older file: msaa=1 (off), 2, 4 or 8 reads as SMAA off/on */
+            int m = (int)GetPrivateProfileIntA("display", "msaa", -1000, path);
+            if (m != -1000) v = m > 1;
+        }
         if (v != -1000) {                              /* the choice with the nearest stored number */
             int best = 1 << 30;
             if (VIDEO[i].value == V_FPS && (v <= 0 || v > 240)) v = 240;   /* the old "Uncapped" */

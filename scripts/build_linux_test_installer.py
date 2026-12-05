@@ -263,6 +263,7 @@ exec "$root/python/bin/python3" "$root/appimage.py" "$@"
         '- Python 3.12 with Tcl/Tk 8.6 (Ubuntu 22.04 packages): Python Software Foundation License; Tcl/Tk license.\n'
         '- 7-Zip 23.01 (7zz): GNU LGPL with the unRAR restriction; Igor Pavlov.\n'
         '- SDL3: zlib license.  libepoxy: MIT.  libpng: libpng license.  OpenSSL (libcrypto): Apache 2.0.\n'
+        '- SMAA (built into the game): MIT; Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez.\n'
         'Their license texts are in LICENSES/ and python/ and the project repository.\n')
     check_glibc(root)
     image_name, archive_name = release_names(version)
@@ -431,6 +432,10 @@ else: gui(b)
         if (binary.parent / 'libSDL3.so.0').is_file() and sdl3_license.is_file():
             (player / 'LICENSES').mkdir(exist_ok=True)
             shutil.copyfile(sdl3_license, player / 'LICENSES' / 'SDL3-LICENSE.txt')
+        smaa_license = project / 'native/third_party/smaa/LICENSE.txt'   # SMAA's shader and lookup tables are built in
+        if smaa_license.is_file():
+            (player / 'LICENSES').mkdir(exist_ok=True)
+            shutil.copyfile(smaa_license, player / 'LICENSES' / 'SMAA-LICENSE.txt')
         if (source / 'native/third_party/xxhash.h').is_file():
             licenses = player / 'LICENSES'
             licenses.mkdir(exist_ok=True)

@@ -246,8 +246,7 @@ static char s_set_msg[96];
 extern void nhl_keymap_reload(void);       /* keyboard.c override */
 static int s_ztex_flush;          /* zeta_as_texture: drop its cached copies */
 static void rt_reset_all(void);
-static int s_msaa = 1;            /* F1 anti-aliasing: 1 (off), 2, 4, 8 samples */
-static int s_msaa_applied = 1;
+static int s_smaa_on;                /* F1 "SMAA anti-aliasing": SMAA 1x Ultra on the presented image (d3d11_smaa.inc) */
 static int s_stretch;             /* F1 "Stretch image": fill the window instead of keeping the picture's shape */
 static int s_fpsi;                /* F1 "Frame Rate": index into SET_FPS_HZ */
 static int s_hires = 1;           /* F1 "Hi-res textures" (settings.ini [textures] enabled) */
@@ -365,24 +364,6 @@ static const unsigned SET_FPS_HZ[5] = { 30, 60, 120, 144, 240 };   /* no "uncapp
 extern void xbox_set_vblank_hz(unsigned hz);   /* kernel_bridge.c override: the display rate the game sees */
 
 
-/* The most samples (up to the chosen number) the card supports for both the colour and depth formats. */
-static int msaa_effective(void)
-{
-    static int cache[9], done[9];
-    int want = s_msaa, n;
-    if (want <= 1 || !g.dev) return 1;
-    if (want > 8) want = 8;
-    if (done[want]) return cache[want];
-    for (n = want; n > 1; n >>= 1) {
-        UINT qc = 0, qd = 0;
-        ID3D11Device_CheckMultisampleQualityLevels(g.dev, DXGI_FORMAT_B8G8R8A8_UNORM, (UINT)n, &qc);
-        ID3D11Device_CheckMultisampleQualityLevels(g.dev, DXGI_FORMAT_D24_UNORM_S8_UINT, (UINT)n, &qd);
-        if (qc > 0 && qd > 0) break;
-    }
-    done[want] = 1; cache[want] = n < 1 ? 1 : n;
-    return cache[want];
-}
-
 #define SET_ITEMS 11
 enum { IT_RES, IT_FS, IT_ASPECT, IT_STRETCH, IT_VSYNC, IT_FPS, IT_AA, IT_ANISO, IT_HIRES, IT_CLOSE, IT_QUIT };
 
@@ -446,9 +427,9 @@ static void settings_load(void)
     s_scale = clampi(cfg_get("resolution_scale", 1), 1, 5);
     if (e && *e) s_scale = clampi(atoi(e), 1, 5);
     s_scale_applied = s_scale;
-    a = cfg_get("msaa", 1);
-    s_msaa = a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 1;
-    s_msaa_applied = s_msaa;
+    /* smaa=0/1; an older settings.ini has msaa=1 (off), 2, 4 or 8 instead: any MSAA reads as SMAA on */
+    a = cfg_get("smaa", -1);
+    s_smaa_on = a >= 0 ? a != 0 : cfg_get("msaa", 1) > 1;
     s_stretch = cfg_get("stretch", 0) != 0;
     {
         int a = cfg_get("aspect", NHL_WS_AUTO);
@@ -483,7 +464,7 @@ static void settings_load(void)
 }
 
 static const char *const SET_LABEL[SET_ITEMS] = {
-    "Render scale", "Fullscreen", "Aspect ratio", "Stretch image", "VSync", "Frame rate", "Anti-aliasing", "Anisotropic filter", "Hi-res textures", "CLOSE MENU", "QUIT GAME" };
+    "Render scale", "Fullscreen", "Aspect ratio", "Stretch image", "VSync", "Frame rate", "SMAA anti-aliasing", "Anisotropic filter", "Hi-res textures", "CLOSE MENU", "QUIT GAME" };
 static const char *const SET_RES[5] = {
     "1x  640x480 (Native)", "2x  1280x960", "3x  1920x1440",
     "4x  2560x1920", "5x  3200x2400" };
@@ -492,7 +473,6 @@ static const char *const SET_ANISO[5] = { "Off", "2x", "4x", "8x", "16x" };
 static const char *const SET_STRETCH[2] = { "Off (keeps shape)", "On (fills window)" };
 static const char *const SET_ASPECT[NHL_WS_MODES] = { "4:3 (original)", "16:9 widescreen", "16:10 widescreen", "21:9 ultrawide" };   /* menu rows 1..4; row 0 is Auto */
 static const char *const SET_FPS[5] = { "30", "60 (original)", "120", "144", "240" };
-static const char *const SET_AA[4] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
 
 /* Hi-res textures cannot be used without a pack, or at Render Scale 1x (native): that row is dark and skipped */
 static int set_disabled(int i)
@@ -505,9 +485,8 @@ static int set_count(int i)
     switch (i) {
     case IT_RES: case IT_ANISO: return 5;
     case IT_FPS: return 5;
-    case IT_AA: return 4;
     case IT_ASPECT: return NHL_WS_MODES + 1;
-    case IT_FS: case IT_STRETCH: case IT_VSYNC: return 2;
+    case IT_FS: case IT_STRETCH: case IT_VSYNC: case IT_AA: return 2;
     case IT_HIRES: return set_disabled(IT_HIRES) ? 0 : 2;
     }
     return 0;
@@ -523,7 +502,7 @@ static int set_get(int i)
     case IT_VSYNC: return g.vsync ? 1 : 0;
     case IT_HIRES: return s_hires ? 1 : 0;
     case IT_FPS: return s_fpsi;
-    case IT_AA: return s_msaa >= 8 ? 3 : s_msaa >= 4 ? 2 : s_msaa >= 2 ? 1 : 0;
+    case IT_AA: return s_smaa_on ? 1 : 0;
     case IT_ANISO: return s_aniso >= 16 ? 4 : s_aniso >= 8 ? 3 : s_aniso >= 4 ? 2 : s_aniso >= 2 ? 1 : 0;
     }
     return 0;
@@ -543,9 +522,8 @@ static const char *set_text(int i)
         return SET_ASPECT[v - 1];
     case IT_STRETCH: return SET_STRETCH[v];
     case IT_FPS: return SET_FPS[v];
-    case IT_AA: return SET_AA[v];
     case IT_ANISO: return SET_ANISO[v];
-    case IT_FS: case IT_VSYNC: return SET_OFFON[v];
+    case IT_FS: case IT_VSYNC: case IT_AA: return SET_OFFON[v];
     case IT_HIRES: return !pack_installed() ? "Not installed" : s_scale < 2 ? "Needs 2x or higher" : SET_OFFON[v];
     }
     return "";
@@ -568,7 +546,7 @@ static void set_put(int i, int v)
         break;
     case IT_VSYNC: g.vsync = v; cfg_put("vsync", v); break;
     case IT_FPS: s_fpsi = v; cfg_put("frame_rate", (int)SET_FPS_HZ[v]); xbox_set_vblank_hz(SET_FPS_HZ[v]); break;
-    case IT_AA: s_msaa = v ? 1 << v : 1; cfg_put("msaa", s_msaa); break;       /* applied by the next draw */
+    case IT_AA: s_smaa_on = v; cfg_put("smaa", v); break;          /* applied by the next present */
     case IT_ANISO: s_aniso = v ? 1 << v : 1; cfg_put("anisotropy", s_aniso); break;
     case IT_HIRES: s_hires = v; cfg_put_s("textures", "enabled", v); s_tex_flush = 1; break;   /* cached textures are re-made */
     }
@@ -1334,18 +1312,6 @@ static RenderTarget *get_rt(const Nv2aSurface *s)
     hr = ID3D11Device_CreateTexture2D(g.dev, &td, NULL, &r->tex);
     if (SUCCEEDED(hr))
         hr = ID3D11Device_CreateRenderTargetView(g.dev, (ID3D11Resource *)r->tex, NULL, &r->rtv);
-    if (SUCCEEDED(hr) && msaa_effective() > 1) {      /* the surface the game draws to */
-        D3D11_TEXTURE2D_DESC md = td;
-        md.SampleDesc.Count = (UINT)msaa_effective();
-        md.BindFlags = D3D11_BIND_RENDER_TARGET;
-        if (SUCCEEDED(ID3D11Device_CreateTexture2D(g.dev, &md, NULL, &r->mtex)) &&
-            SUCCEEDED(ID3D11Device_CreateRenderTargetView(g.dev, (ID3D11Resource *)r->mtex, NULL, &r->mrtv))) {
-            r->ms = (uint8_t)msaa_effective();
-        } else {
-            if (r->mtex) ID3D11Texture2D_Release(r->mtex);
-            r->mtex = NULL; r->mrtv = NULL; r->ms = 0;
-        }
-    }
     if (FAILED(hr)) {
         logf_("render target %ux%u failed 0x%08lX\n", s->width, s->height, (unsigned long)hr);
         if (r->tex) ID3D11Texture2D_Release(r->tex);
@@ -2742,7 +2708,6 @@ static void rt_reset_all(void)
     s_asp_last = NULL;
     s_ztex_flush = 1;
     s_scale_applied = s_scale;
-    s_msaa_applied = s_msaa;
     logf_("internal resolution %dx (%dx%d)\n", s_scale, 640 * s_scale, 480 * s_scale);
 }
 
@@ -3005,7 +2970,7 @@ static void be_clear(const Nv2aSurface *s, const Nv2aRenderState *rs,
     RenderTarget *r;
 
     if (!init_window_and_device()) return;
-    if (s_scale_applied != s_scale || s_msaa_applied != s_msaa) rt_reset_all();
+    if (s_scale_applied != s_scale) rt_reset_all();
     tex_flush_if_changed();
     r = get_rt(s);
     if (!r) return;
@@ -3195,7 +3160,7 @@ static void be_draw_impl(const Nv2aSurface *s, const Nv2aBatch *b)
             nhit++; return;
         }
     }
-    if (s_scale_applied != s_scale || s_msaa_applied != s_msaa) rt_reset_all();
+    if (s_scale_applied != s_scale) rt_reset_all();
     tex_flush_if_changed();
     r = get_rt(s);
     if (!r) return;
@@ -4296,11 +4261,14 @@ static void ov_gpu_draw(ID3D11RenderTargetView *rtv, uint32_t cw, uint32_t ch)
     ID3D11DeviceContext_OMSetBlendState(g.ctx, NULL, NULL, 0xFFFFFFFFu);
 }
 
+#include "d3d11_smaa.inc"
+
 /* Draw r's image, in the chosen shape, into the window-sized back buffer and present. 0: not presented. */
 static int present_aspect(RenderTarget *r)
 {
     st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
     static int nfail;
+    ID3D11ShaderResourceView *src;
     RECT cr;
     uint32_t cw, ch, vw, vh;
     D3D11_VIEWPORT vp;
@@ -4329,6 +4297,8 @@ static int present_aspect(RenderTarget *r)
         { s_asp_rtv = NULL; return 0; }
     if (!r->srv && FAILED(ID3D11Device_CreateShaderResourceView(g.dev, (ID3D11Resource *)r->tex, NULL, &r->srv)))
         { r->srv = NULL; return 0; }
+    src = s_smaa_on ? smaa_apply(r->srv, r->w * (uint32_t)s_scale, r->h * (uint32_t)s_scale) : NULL;
+    if (!src) src = r->srv;                               /* SMAA off, or it could not run */
     vh = ch; vw = (uint32_t)asp_w_of((int)ch);            /* largest rectangle of that shape that fits */
     if (vw > cw) { vw = cw; vh = (uint32_t)asp_h_of((int)cw); }
     if (s_stretch) { vw = cw; vh = ch; }                  /* F1 "Stretch image": fill the window */
@@ -4357,7 +4327,7 @@ static int present_aspect(RenderTarget *r)
         ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 1, &s_asp_cb);
     }
     ID3D11DeviceContext_PSSetShader(g.ctx, s_asp_ps, NULL, 0);
-    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &r->srv);
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &src);
     ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 1, &s_asp_smp);
     ID3D11DeviceContext_Draw(g.ctx, 3, 0);
     ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &nos);
@@ -4532,7 +4502,7 @@ static void be_flip(void)
         }
     }
 #endif
-    if (best && (aspect_on() || s_scale > 1 || s_stretch || msaa_effective() > 1) && !s_asp_fail) {
+    if (best && (aspect_on() || s_scale > 1 || s_stretch || s_smaa_on) && !s_asp_fail) {
         s_asp_busy = 1;
         if (g.dump_prefix && g.dump_every && (g.flips % g.dump_every) == 0)
             dump_tex(best->tex, NULL, 0);                 /* the game image, as without the switch */
