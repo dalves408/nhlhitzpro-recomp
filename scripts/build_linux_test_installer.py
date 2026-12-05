@@ -188,9 +188,38 @@ def bundle_python(root):
     return sorted(libs)
 
 
+MAX_GLIBC = (2, 35)  # Ubuntu 22.04, the oldest LTS in standard support; the AppImage catalog tests on it
+
+
+def check_glibc(root):
+    """Stop if any program or library in the AppDir needs a glibc newer than MAX_GLIBC (built on too new a system)."""
+    too_new = []
+    for path in sorted(root.rglob('*')):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open('rb') as f:
+            if f.read(4) != b'\x7fELF':
+                continue
+        info = subprocess.run(['readelf', '--version-info', '-W', str(path)], capture_output=True, text=True).stdout
+        need = max((tuple(map(int, v)) for v in re.findall(r'GLIBC_(\d+)\.(\d+)', info)), default=(0, 0))
+        if need > MAX_GLIBC:
+            too_new.append(f'  glibc {need[0]}.{need[1]}: {path.relative_to(root)}')
+    if too_new:
+        raise SystemExit(f'needs a glibc newer than {MAX_GLIBC[0]}.{MAX_GLIBC[1]} (build on Ubuntu 22.04):\n'
+                         + '\n'.join(too_new))
+
+
+def release_names(version):
+    """The AppImage and RecompLauncher tar.gz file names. The AppImage catalog (appimage.github.io) wants no
+    'linux' in an AppImage's name; the tar.gz keeps its old name, which the AUR package nhl-hitz-pro-bin downloads."""
+    base = version.removesuffix('-linux')
+    return f'NHLHitzPro-{base}-x86_64.AppImage', f'NHLHitzPro-{base}-linux-Linux-x64.tar.gz'
+
+
 def package_appimage(root, output, version, tool, runtime, project, args):
     """The AppImage carries everything it needs: its own Python with Tk, 7-Zip and the libraries the player loads.
-    The only files released are the AppImage and the RecompLauncher tar.gz."""
+    The only files released are the AppImage and the RecompLauncher tar.gz.
+    Build it on the oldest Ubuntu LTS still in standard support (22.04), so it runs on that glibc and newer."""
     shutil.copyfile(project / 'native/installer/linux/appimage.py', root / 'appimage.py')
     # Python 3 with Tk 8.6 (the build machine's, which draws text through fontconfig) and 7-Zip travel inside: nothing
     # from the system but the graphics driver.
@@ -231,15 +260,17 @@ exec "$root/python/bin/python3" "$root/appimage.py" "$@"
     (root / 'recomplauncher.json').write_text(manifest_text)
     (root / 'THIRD-PARTY.txt').write_text(
         'Bundled in this AppImage:\n'
-        '- Python 3.12 with Tcl/Tk 8.6 (Ubuntu): Python Software Foundation License; Tcl/Tk license.\n'
+        '- Python 3.12 with Tcl/Tk 8.6 (Ubuntu 22.04 packages): Python Software Foundation License; Tcl/Tk license.\n'
         '- 7-Zip 23.01 (7zz): GNU LGPL with the unRAR restriction; Igor Pavlov.\n'
         '- SDL3: zlib license.  libepoxy: MIT.  libpng: libpng license.  OpenSSL (libcrypto): Apache 2.0.\n'
         'Their license texts are in LICENSES/ and python/ and the project repository.\n')
-    artifact = output / f'NHLHitzPro-{version}-Standalone.AppImage'
+    check_glibc(root)
+    image_name, archive_name = release_names(version)
+    artifact = output / image_name
     subprocess.run([str(tool), '--runtime-file', str(runtime), '--no-appstream', str(root), str(artifact)],
                    env=dict(os.environ, ARCH='x86_64', APPIMAGE_EXTRACT_AND_RUN='1'), check=True)
     # The Linux-x64 archive is the RecompLauncher asset: the AppImage and the manifest, nothing else.
-    archive = output / f'NHLHitzPro-{version}-Linux-x64.tar.gz'
+    archive = output / archive_name
     with tempfile.TemporaryDirectory() as temp:
         sdk_manifest = Path(temp) / 'recomplauncher.json'
         sdk_manifest.write_text(manifest_text)
@@ -264,8 +295,9 @@ def main():
     source, project, output = args.source.resolve(), args.project.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     version = args.version
-    try:  # the commit the package is built from (the project checkout)
-        commit = subprocess.check_output(['git', '-C', str(project), 'rev-parse', 'HEAD'], text=True).strip()
+    try:  # the commit the package is built from (the project checkout, or HITZ_SOURCE_COMMIT for an exported copy)
+        commit = os.environ.get('HITZ_SOURCE_COMMIT') or subprocess.check_output(
+            ['git', '-C', str(project), 'rev-parse', 'HEAD'], text=True).strip()
     except (OSError, subprocess.CalledProcessError):
         commit = 'unknown'
     if not re.fullmatch(r'[0-9A-Za-z.-]+', version):
@@ -413,12 +445,11 @@ texture_pack/ folder beside the AppImage to avoid downloading. Otherwise Setup
 downloads both parts from the textures-2 GitHub release (7-Zip required to extract).
 
 Run play.sh to play, settings.sh to configure. F1 opens in-game settings.
-Requires x86-64 Linux, glibc 2.39+, libepoxy, libpng16, and an OpenGL 3.3 driver. SDL3 is included.
+Requires x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and an
+OpenGL 3.3 driver. The AppImage includes SDL3, libepoxy, libpng, Python with Tk and 7-Zip.
 Controllers: Xbox, PlayStation, Switch and most other pads work (SDL3). If Steam is running with Steam Input
 on, it can take the pad away from the game: turn Steam Input off for that controller, or close Steam.
 Hi-res DDS formats may require additional GPU capabilities.
-Debian 13 / Ubuntu 24.04+: sudo apt install libepoxy0 libpng16-16t64 python3-tk 7zip innoextract
-Fedora 41+: sudo dnf install libepoxy libpng python3-tkinter 7zip innoextract
 Portable: everything the game writes (saves, settings, keymap, logs, caches, the download cache) is in the
 "data" folder inside the install folder. Copy or delete the install folder as one piece. Files that
 older versions kept in ~/.local/share/nhlhitzpro are moved there on the first start (the newer copy of a
@@ -438,8 +469,8 @@ Run Setup and menu repair as your normal desktop user, without sudo.
             readme = player / 'README-LINUX.txt'
             readme.write_text(readme.read_text().replace(
                 f'Install: sh NHLHitzPro-Setup-{version}-x86_64.run',
-                f'Run: chmod +x NHLHitzPro-{version}-Standalone.AppImage\n'
-                f'     ./NHLHitzPro-{version}-Standalone.AppImage\n'
+                f'Run: chmod +x {release_names(version)[0]}\n'
+                f'     ./{release_names(version)[0]}\n'
                 'Use --setup to repair or update the standalone installation.\n'
                 'RecompLauncher users use the .tar.gz release asset.'))
             artifact = package_appimage(root, output, version, args.appimagetool.resolve(),

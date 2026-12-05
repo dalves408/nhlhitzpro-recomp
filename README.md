@@ -1,3 +1,5 @@
+# NHL Hitz Pro
+
 <p align="center">
   <img src="docs/images/store/header.png" alt="NHL Hitz Pro for PC: PC recompilation, native on Windows and Linux" width="100%">
 </p>
