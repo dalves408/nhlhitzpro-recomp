@@ -129,6 +129,25 @@ Up to four controllers work without setup for the four-player game: Xbox 360, Xb
 
 Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to quit?"; No resumes exactly where you left off. The game starts in borderless fullscreen and remembers the last mode you used.
 
+## Play online
+
+The game has no online mode (the Xbox original had none), but you can play with friends over the internet by streaming: one PC runs the game and streams it, and each friend watches the stream while their controller joins the game as player 2, 3 or 4. This was tested with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), which are free and need no accounts.
+
+**On the PC that runs the game (the host):**
+
+1. Install [Sunshine](https://github.com/LizardByte/Sunshine/releases). On Windows, also install [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases): without it Sunshine can't pass your friends' controllers to the game. On Linux, Sunshine creates the controllers itself. A Linux host needs a release newer than 1.1.4: 1.1.4 and earlier on Linux only use controller 1.
+2. Open `https://localhost:47990` and choose a Sunshine username and password.
+3. Under **Applications**, add the game: name `NHL Hitz Pro`; command `"C:\Games\NHL Hitz Pro\nhl_hitz_pro_recomp.exe"` (or wherever you installed it), with that folder as the working directory. On Linux, the command is the AppImage's full path.
+
+**On each friend's device:**
+
+1. Install [Moonlight](https://moonlight-stream.org) (Windows, macOS, Linux, Steam Deck, Android, iOS and more).
+2. Add the host. On the same home network Moonlight finds it by itself. Over the internet, the easiest way is for both of you to join the same [Tailscale](https://tailscale.com) network (free) and add the host by its Tailscale address.
+3. Moonlight shows a PIN: the host enters it on Sunshine's **PIN** page. This happens once per device.
+4. Connect a controller, then pick **NHL Hitz Pro** in Moonlight.
+
+The host's own controller is player 1 and friends' controllers join after it. The host plays without delay; friends feel their network's delay, so a wired connection and a nearby host help. Other streaming apps, such as Steam Remote Play Together and Parsec, should work the same way, but they haven't been tested.
+
 ## Settings
 
 Press **F1** (or hold Back and press Start on controller 1) at any time. The game pauses and the settings menu opens; changes apply at once and are saved in `data\settings.ini`.

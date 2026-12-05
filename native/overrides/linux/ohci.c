@@ -444,6 +444,12 @@ static int s_hotplug;
 extern void usb_gamepad_unplug(int pad);
 #ifdef _WIN32
 extern DWORD WINAPI XInputGetState(DWORD user, void *state);
+#define pad_connected(p) (XInputGetState((DWORD)(p), (void *)st) == 0)
+#else
+/* Not XInputGetState: on Linux that is the compat layer's stub, which always answers
+ * "not connected", so pads 2-4 never arrived. The SDL layer knows. */
+extern BOOL xbox_InputIsConnected(DWORD dwPort);
+#define pad_connected(p) ((void)st, xbox_InputIsConnected((DWORD)(p)))
 #endif
 
 /* Which pad an endpoint descriptor talks to: by its function address, and
@@ -1216,7 +1222,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                 last_poll = tnow;
                 want = 1u;
                 for (p = 1; p < 4u; p++)
-                    if (XInputGetState((DWORD)p, (void *)st) == 0)
+                    if (pad_connected(p))
                         want |= 1u << p;
                 if (test && atoi(test) > 0 && ((tnow / (DWORD)atoi(test)) & 1u))
                     want |= 2u;

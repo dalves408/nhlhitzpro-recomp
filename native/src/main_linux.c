@@ -108,6 +108,9 @@ int main(int argc, char **argv)
     default_env("RECOMP_PB_EXEC","1"); default_env("RECOMP_PB_WALK","dma");
     default_env("RECOMP_UNIMPL_TRAP","1");default_env("RECOMP_STUB_LOG","1");
     default_env("RECOMP_AC97_READY","1"); default_env("RECOMP_USB","1");
+    /* Controllers plug in and out while the game runs, controller N being player N, as on
+     * Windows (src/main.c). Without it only pad 1 was ever plugged in. */
+    if (!getenv("RECOMP_USB_PADS")) default_env("RECOMP_USB_HOTPLUG","1");
     default_env("RECOMP_TITLE_KEVENTS","1"); default_env("RECOMP_KEYBOARD","1");
     default_env("RECOMP_DISPATCH_GATE","1"); default_env("RECOMP_DISC_BUFFERED","1");
     default_env("RECOMP_CONTIG_AVOID_IMAGE","1");
