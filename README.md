@@ -42,16 +42,16 @@ Get the files from the [latest release](https://github.com/dalves408/nhlhitzpro-
 
 | | File | What it is |
 |---|---|---|
-| **Windows** | `NHLHitzPro-Setup-1.1.2.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
-| | `NHLHitzPro-v1.1.2-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
-| **Linux** | `NHLHitzPro-1.1.2-linux-Standalone.AppImage` | The whole game in one file, with its own Setup |
-| | `NHLHitzPro-1.1.2-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
+| **Windows** | `NHLHitzPro-Setup-1.1.3.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
+| | `NHLHitzPro-v1.1.3-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
+| **Linux** | `NHLHitzPro-1.1.3-x86_64.AppImage` | The whole game in one file, with its own Setup |
+| | `NHLHitzPro-1.1.3-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
 
 The Windows installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
 **Other ways to install**
 
-- **[Decomp Buddy](https://decompbuddy.com/games):** lists NHL Hitz Pro and sets it up from your own disc. It downloads the same Setup (Windows) or Standalone AppImage (Linux).
+- **[Decomp Buddy](https://decompbuddy.com/games):** lists NHL Hitz Pro and sets it up from your own disc. It downloads the same Setup (Windows) or AppImage (Linux).
 - **[RecompLauncher](https://recomplauncher.com/game/nhlhitzpro-recomp):** uses the Windows ZIP and the Linux tar.gz.
 - **Arch Linux (AUR):** a community package, [`nhl-hitz-pro-bin`](https://aur.archlinux.org/packages/nhl-hitz-pro-bin), kept by a player (thanks, sxdot). It is not made by this project; report packaging problems to its AUR page.
 
@@ -79,7 +79,7 @@ On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows
 
 **Windows**
 
-1. Run `NHLHitzPro-Setup-1.1.2.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
+1. Run `NHLHitzPro-Setup-1.1.3.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
 2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
 3. Optionally tick the **hi-res texture pack** task (off by default; see below).
 4. Start **NHL Hitz Pro** from the Start menu.
