@@ -40,6 +40,11 @@ and facts are written from our README. So:
    `NHLHitzPro-<version>-x86_64.AppImage`, `NHLHitzPro-<version>-linux-Linux-x64.tar.gz` (keep this one's name: the AUR
    package downloads it). Build the Linux assets on Ubuntu 22.04 (glibc 2.35): the AppImage catalog
    (appimage.github.io) tests on the oldest supported Ubuntu LTS, and the builder stops if a file needs a newer glibc.
-3. Update the version and file names in the README.
-4. `python scripts/decompbuddy_ping.py`.
-5. The AUR package is updated by its maintainer (it pins each release's checksum).
+   From 1.1.4 also `NHLHitzPro-<version>-x86_64.AppImage.zsync` (the builder makes it; AppImageUpdate and other
+   AppImage tools find it through the update information in the AppImage, `gh-releases-zsync|...|latest|...`).
+3. The game's own update offer reads the **latest** release: on Windows it needs `NHLHitzPro-Setup-<version>.exe`, on
+   Linux `NHLHitzPro-<version>-x86_64.AppImage`, each with GitHub's SHA-256 digest (every upload has one). Publish the
+   release as Latest only once all its assets are uploaded.
+4. Update the version and file names in the README.
+5. `python scripts/decompbuddy_ping.py`.
+6. The AUR package is updated by its maintainer (it pins each release's checksum).

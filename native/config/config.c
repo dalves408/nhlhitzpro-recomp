@@ -24,7 +24,7 @@
 /* ---- video options (the same as the game's F1 menu) ------------------------------------------- */
 typedef struct {
     const char *label;       /* the line's name */
-    const char *key;         /* settings.ini [display] key */
+    const char *key;         /* settings.ini [display] key, or "section:key" */
     int count;               /* number of choices */
     const char *const *text; /* their names */
     const int *value;        /* the number stored for each choice */
@@ -43,7 +43,7 @@ static const int V_FPS[] = { 30, 60, 120, 144, 240 };
 static const char *const T_ANISO[] = { "Off", "2x", "4x", "8x", "16x" };
 static const int V_ANISO[] = { 1, 2, 4, 8, 16 };
 
-#define NVIDEO 8
+#define NVIDEO 9
 static const VideoOpt VIDEO[NVIDEO] = {
     { "Render scale",       "resolution_scale", 5, T_RES,     V_RES,    0 },
     { "Fullscreen",         "fullscreen",       2, T_OFFON,   V_OFFON,  1 },
@@ -53,6 +53,7 @@ static const VideoOpt VIDEO[NVIDEO] = {
     { "Frame rate",         "frame_rate",       5, T_FPS,     V_FPS,    1 },
     { "SMAA anti-aliasing", "smaa",             2, T_OFFON,   V_OFFON,  0 },
     { "Anisotropic filter", "anisotropy",       5, T_ANISO,   V_ANISO,  0 },
+    { "Check for updates",  "update:check",     2, T_OFFON,   V_OFFON,  1 },   /* not in the F1 menu */
 };
 
 enum { PAGE_VIDEO, PAGE_CONTROLS, PAGE_TEXTURES };
@@ -65,7 +66,17 @@ static const char *const VIDEO_HELP[NVIDEO] = {
     "Waits for the screen, which stops tearing.",
     "Above 60 the game is smoother at the same speed.",
     "Smooths jagged edges (SMAA, Ultra quality).",
-    "Keeps the ice and boards sharp at an angle." };
+    "Keeps the ice and boards sharp at an angle.",
+    "Once a day at start-up; asks before it updates." };
+
+/* VIDEO[i]'s settings.ini section and key */
+static const char *opt_key(int i, char *sect, size_t n)
+{
+    const char *colon = strchr(VIDEO[i].key, ':');
+    if (!colon) { snprintf(sect, n, "display"); return VIDEO[i].key; }
+    snprintf(sect, n, "%.*s", (int)(colon - VIDEO[i].key), VIDEO[i].key);
+    return colon + 1;
+}
 
 #define NTEXCAT 5
 static const char *const TEX_KEY[NTEXCAT] = { "rink", "logos", "jerseys", "glow", "other" };
@@ -81,6 +92,7 @@ static unsigned char s_key[NHL_KEYMAP_COUNT][2];
 static int s_vsel[NVIDEO];                    /* chosen index of each video option */
 static int s_dirty;
 static int s_page = PAGE_VIDEO;
+static int s_light = 1;                       /* see system_light */
 static int s_sel = 0, s_col;                  /* see NuiSettings.sel */
 static int s_listen;                          /* the selected key slot waits for a key */
 static char s_msg[200];                       /* the footer line; "" shows the selected row's help */
@@ -138,7 +150,9 @@ static void load_video(void)
     int i, j;
     ini_path("settings.ini", path, sizeof path);
     for (i = 0; i < NVIDEO; i++) {
-        int v = (int)GetPrivateProfileIntA("display", VIDEO[i].key, -1000, path);
+        char sect[16];
+        const char *key = opt_key(i, sect, sizeof sect);
+        int v = (int)GetPrivateProfileIntA(sect, key, -1000, path);
         int pick = VIDEO[i].def;
         if (v == -1000 && !strcmp(VIDEO[i].key, "smaa")) {   /* an older file: msaa=1 (off), 2, 4 or 8 reads as SMAA off/on */
             int m = (int)GetPrivateProfileIntA("display", "msaa", -1000, path);
@@ -183,8 +197,10 @@ static int save_video(void)
     int i, ok = 1;
     ini_path("settings.ini", path, sizeof path);
     for (i = 0; i < NVIDEO; i++) {
+        char sect[16];
+        const char *key = opt_key(i, sect, sizeof sect);
         snprintf(val, sizeof val, "%d", VIDEO[i].value[s_vsel[i]]);
-        ok &= WritePrivateProfileStringA("display", VIDEO[i].key, val, path);
+        ok &= WritePrivateProfileStringA(sect, key, val, path);
     }
     return ok;
 }
@@ -228,6 +244,7 @@ static void build(NuiSettings *u)
     u->buttons[0] = "DEFAULTS"; u->buttons[1] = "SAVE"; u->buttons[2] = "CLOSE";
     u->nbuttons = 3;
     u->primary = s_dirty ? 1 : -1;
+    u->light = s_light;
     if (u->page == NUI_PAGE_VIDEO) {
         for (i = 0; i < NVIDEO; i++) {
             u->rows[i].label = VIDEO[i].label;
@@ -254,6 +271,36 @@ static void build(NuiSettings *u)
     else if (!s_tex_installed) u->help = "The game plays with its own textures until the pack is installed.";
     else if (s_vsel[0] == 0) u->help = "Set Render scale to 2x or higher to use the pack.";
     else u->help = "Changes apply the next time the game starts.";
+}
+
+/* ---- light or dark ------------------------------------------------------------------------------ */
+/* Light unless Windows is set to dark mode for apps (Settings, Personalization, Colors). NHL_UI_THEME=light
+ * or dark overrides it (screenshots). */
+static int system_light(void)
+{
+    const char *force = getenv("NHL_UI_THEME");
+    DWORD v = 1, n = sizeof v;
+    if (force && !_stricmp(force, "dark")) return 0;
+    if (force && !_stricmp(force, "light")) return 1;
+    if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     "AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &v, &n) != ERROR_SUCCESS)
+        return 1;
+    return v != 0;
+}
+
+/* The title bar follows: DWMWA_USE_IMMERSIVE_DARK_MODE (20; 19 before Windows 10 20H1). */
+static void title_bar_theme(HWND h)
+{
+    typedef HRESULT (WINAPI *SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+    static SetAttr set;
+    static int tried;
+    BOOL dark = !s_light;
+    if (!tried) {
+        HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        tried = 1;
+        if (dwm) set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    }
+    if (set && FAILED(set(h, 20, &dark, sizeof dark))) set(h, 19, &dark, sizeof dark);
 }
 
 /* Draws the screen at w x h, as large as fits without changing its shape, centred. */
@@ -495,6 +542,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         DestroyWindow(h);
         return 0;
+    case WM_SETTINGCHANGE:                  /* dark mode switched on or off while open */
+        if (l && !strcmp((const char *)l, "ImmersiveColorSet")) {
+            s_light = system_light();
+            title_bar_theme(h);
+            redraw();
+        }
+        break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -547,6 +601,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         FARPROC aware = GetProcAddress(GetModuleHandleA("user32.dll"), "SetProcessDPIAware");
         if (aware) aware();
     }
+    s_light = system_light();
     nui_keys_load(s_key);
     load_video();
     load_textures();
@@ -575,6 +630,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     s_main = CreateWindowExA(0, wc.lpszClassName, "NHL Hitz Pro - Settings", style,
                              work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2,
                              w, h, NULL, NULL, inst, NULL);
+    title_bar_theme(s_main);
     ShowWindow(s_main, show);
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

@@ -222,6 +222,26 @@ static volatile int s_build_active, s_build_skip;   /* the "Preparing Shaders" s
 static int s_build_done, s_build_total;
 static float s_ov_fade = 1.0f;              /* the shader screen's opacity: it fades in and out */
 static ID3D11RenderTargetView *s_asp_rtv;  /* defined with present_aspect */
+/* The update menu (nhl_update.h, release builds): another mode of the same overlay and the same pause. It opens
+ * by itself once, when the background check finds a newer version; Up/Down and Enter (or the pad) choose. */
+static int s_upd_active, s_upd_sel, s_upd_offered, s_upd_drawn;
+static long long s_upd_step;               /* the progress last drawn, in 256 KB steps */
+static DWORD s_upd_installing;             /* when the "Installing" picture went up (0: not yet) */
+#ifdef NHL_RELEASE
+#include "nhl_update.h"
+static void upd_fill(NuiUpdate *u)
+{
+    int st = nhl_update_state();
+    memset(u, 0, sizeof *u);
+    u->stage = st == NHL_UPD_DOWNLOADING ? NUI_UPD_DOWNLOAD : st == NHL_UPD_READY ? NUI_UPD_INSTALL
+             : st == NHL_UPD_FAILED ? NUI_UPD_FAILED : NUI_UPD_OFFER;
+    u->sel = s_upd_sel;
+    u->version = nhl_update_version();
+    u->have = nhl_update_have();
+    u->msg = nhl_update_error();
+    nhl_update_progress(&u->done, &u->total);
+}
+#endif
 
 /* ---- F1: settings menu ------------------------------------------------------
  * The same layered overlay window as the quit prompt, in another mode, and the same pause
@@ -581,6 +601,12 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
     panel.c.s = sc;
     if (quit == 2) {
         nui_build(&panel.c, s_build_done, s_build_total);
+#ifdef NHL_RELEASE
+    } else if (quit == 3) {
+        NuiUpdate u;
+        upd_fill(&u);
+        nui_update(&panel.c, &u, &s_q_hits);
+#endif
     } else if (quit) {
         nui_quit(&panel.c, s_q_sel, &s_q_hits);
     } else {
@@ -744,7 +770,7 @@ static void overlay_click(int x, int y, int right)
     if (!h) return;
     if (!s_set_active) {                                     /* the quit prompt */
         if (right || h->kind != NUI_HIT_ROW) return;
-        s_q_sel = h->id;
+        if (s_upd_active) s_upd_sel = h->id; else s_q_sel = h->id;
         quit_key(VK_RETURN, 0, 1);
         return;
     }
@@ -787,6 +813,7 @@ static LRESULT CALLBACK quit_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 static void quit_draw(void)
 {
     if (s_set_active) { set_draw(); return; }
+    if (s_upd_active) { overlay_show(NUI_UPDATE_W, NUI_UPDATE_H, 0.92f, NUI_UPDATE_H / 576.0f, 3); return; }
     overlay_show(NUI_QUIT_W, NUI_QUIT_H, 0.92f, NUI_QUIT_H / 576.0f, 1);
 }
 
@@ -851,8 +878,67 @@ static void quit_close(void)
     }
     s_q_active = 0;
     s_set_active = 0; s_set_armed = 0; s_listen = 0;
+    s_upd_active = 0;
     if (s_q_hwnd) ShowWindow(s_q_hwnd, SW_HIDE);
 }
+
+#ifdef NHL_RELEASE
+/* The update menu's keys (the pad arrives here as keys too). */
+static int upd_key(WPARAM w, LPARAM l, int down)
+{
+    int repeat = (l & (1L << 30)) != 0, st = nhl_update_state();
+    if (!down) return 1;
+    if (st == NHL_UPD_OFFER) {
+        if ((w == VK_UP || w == 'W') && s_upd_sel > 0) { s_upd_sel--; quit_draw(); }
+        else if ((w == VK_DOWN || w == 'S') && s_upd_sel < 2) { s_upd_sel++; quit_draw(); }
+        else if (w == VK_TAB) { s_upd_sel = (s_upd_sel + 1) % 3; quit_draw(); }
+        else if (!repeat && (w == VK_RETURN || w == VK_SPACE)) {
+            if (s_upd_sel == 0) { nhl_update_download(); quit_draw(); return 1; }
+            if (s_upd_sel == 2) nhl_update_skip(); else nhl_update_later();
+            quit_close();
+        } else if (!repeat && w == VK_ESCAPE) { nhl_update_later(); quit_close(); }
+    } else if (st == NHL_UPD_DOWNLOADING) {
+        if (!repeat && w == VK_ESCAPE) nhl_update_cancel();      /* upd_tick closes the menu when it has stopped */
+    } else if (st == NHL_UPD_FAILED) {
+        if (!repeat && (w == VK_RETURN || w == VK_SPACE || w == VK_ESCAPE)) { nhl_update_later(); quit_close(); }
+    }
+    return 1;
+}
+
+/* Per frame while the update menu is up: progress, the end of a cancelled download, and the install. */
+static void upd_tick(void)
+{
+    int st = nhl_update_state();
+    long long done = 0, total = 0;
+    if (st == NHL_UPD_NONE) { quit_close(); return; }
+    if (st == NHL_UPD_READY) {
+        if (!s_upd_installing) { s_upd_installing = GetTickCount() | 1; quit_draw(); return; }
+        if (GetTickCount() - s_upd_installing < 400) return;      /* the "Installing" picture is seen first */
+        if (nhl_update_install()) {
+            NHL_NOTE_EXIT("update: Setup started, it starts the game again");
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+        s_upd_installing = 0;
+        st = nhl_update_state();                                   /* FAILED */
+    }
+    nhl_update_progress(&done, &total);
+    if (st != s_upd_drawn || (done >> 18) != s_upd_step) { s_upd_drawn = st; s_upd_step = done >> 18; quit_draw(); }
+}
+
+/* Once per frame while no overlay is up: the background check found a newer version, so the menu opens. */
+static void upd_open_poll(void)
+{
+    if (s_q_active || s_build_active || s_upd_offered || nhl_update_state() != NHL_UPD_OFFER) return;
+    s_upd_offered = 1;
+    s_upd_sel = 0; s_upd_drawn = NHL_UPD_OFFER; s_upd_step = 0; s_upd_installing = 0;
+    s_upd_active = 1;
+    quit_open();
+}
+#else
+static int upd_key(WPARAM w, LPARAM l, int down) { (void)w; (void)l; (void)down; return 1; }
+static void upd_tick(void) {}
+static void upd_open_poll(void) {}
+#endif
 
 /* Controller 1 (XInput slot 0) moves through the overlays like the keyboard: D-pad or left stick
  * to choose and change, A to confirm, B or Start to close. Other controllers do nothing. */
@@ -960,6 +1046,7 @@ static void quit_tick(void)
     RECT cr;
     POINT o = { 0, 0 };
     if (!s_q_active || !g.hwnd) return;
+    if (s_upd_active) { upd_tick(); if (!s_q_active) return; }
     if (IsIconic(g.hwnd)) return;
     if (s_q_hwnd && !s_ov_swap && !IsWindowVisible(s_q_hwnd)) {   /* hidden behind our back: show it again, on top, redrawn */
         ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
@@ -982,6 +1069,7 @@ static int quit_key(WPARAM w, LPARAM l, int down)
     }
 #endif
     if (s_q_active && s_set_active) return set_key(w, l, down);
+    if (s_q_active && s_upd_active) return upd_key(w, l, down);
     if (w == VK_ESCAPE) {
         if (down && !repeat) { if (s_q_active) quit_close(); else quit_open(); }
         return 1;
@@ -4622,6 +4710,7 @@ static void be_flip(void)
     /* Paused: the flip does not return, so the game stops here until the overlay closes. */
     pad_unblock_tick();
     pad_open_poll();
+    upd_open_poll();
     while (s_q_active) {
         Sleep(8); pump_messages(); quit_tick(); pad_overlay_poll();
         /* Keep presenting the last image while paused. In borderless fullscreen Windows can scan the game's

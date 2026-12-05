@@ -7,30 +7,76 @@
 #include <string.h>
 
 /* ---- the game's colours ---------------------------------------------------------------------------- */
-#define NAVY0    0x162648
-#define NAVY1    0x090F1F
-#define ICE      0x568EB8
-#define ICE2     0x30588A
-#define PANEL    0x1864A0
-#define PANEL1   0x0C3464
-#define EDGE     0x60BEF0
+/* Fixed: the chrome, the blue title band, crimson selection bars and blue buttons, with white or gold text
+ * on them. The rest comes from the palette: the game's navy (the in-game menus, and the settings program when
+ * Windows is in dark mode) or a light one (the settings program otherwise). */
 #define BAND0    0x2870C8
 #define BAND1    0x081A48
 #define CRIMSON0 0x961634
 #define CRIMSON1 0x4A0A20
 #define GOLD     0xF6E26A
-#define WHITE    0xF6F9FC
-#define TEXT     0xCCDCEA
-#define DIM      0x7A96B2
+#define WHITE    0xF6F9FC      /* text on the band, a crimson bar or a button */
 #define TEAL0    0x268092
 #define TEAL1    0x0E3E4E
 #define TEALTXT  0xBEE28C
-#define WELL     0x03122A
-#define WELLEDGE 0x3076AA
 #define DARK     0x0C182C
 
 typedef struct { float t; uint32_t c; } Stop;
 static const Stop CHROME[] = { { 0, 0xFCFDFE }, { .45f, 0xB0B8C0 }, { .55f, 0x767F89 }, { 1, 0xD6DBE0 } };
+
+typedef struct {
+    int light;
+    Stop bg[7];                /* the backdrop: ice bands at the top and bottom */
+    uint32_t ring, stripe;     /* the backdrop's rings and lines, the panels' scan lines */
+    int ring_a, stripe_a;      /* their opacity, in 1/100 of the dark palette's */
+    uint32_t panel0, panel1, edge;
+    uint32_t fg, text, dim;    /* labels, help lines, disabled */
+    uint32_t accent;           /* the selected label without a bar under it, "without the puck" */
+    uint32_t row; int row_a;   /* an unselected row's strip */
+    uint32_t well, welledge;   /* an unselected value box or key slot */
+    int well_a;
+    uint32_t tick;             /* the marks above and below the selected row */
+    uint32_t foot0, foot1;     /* inside the footer's chrome */
+    uint32_t tab0, tab1, tabedge, tabtext;
+} Palette;
+
+static const Palette PAL_DARK = {
+    0,
+    { { 0, 0x568EB8 }, { .13f, 0x30588A }, { .135f, 0x162648 }, { .55f, 0x090F1F }, { .88f, 0x162648 },
+      { .885f, 0x30588A }, { 1, 0x568EB8 } },
+    0x96D7FF, 0xAADCFF, 100, 100,
+    0x1864A0, 0x0C3464, 0x60BEF0,
+    WHITE, 0xCCDCEA, 0x7A96B2,
+    GOLD,
+    0x041C3A, 95,
+    0x03122A, 0x3076AA, 150,
+    0xC8D6E2,
+    0x164A6E, 0x081E34,
+    0x1A5482, 0x0A2848, 0x3C82B4, 0xCCDCEA,
+};
+
+static const Palette PAL_LIGHT = {
+    1,
+    { { 0, 0xB4D2EA }, { .13f, 0x8DB4D8 }, { .135f, 0xE8F0F8 }, { .55f, 0xFAFCFE }, { .88f, 0xE8F0F8 },
+      { .885f, 0x8DB4D8 }, { 1, 0xB4D2EA } },
+    0x3C78B4, 0x3C78B4, 45, 60,
+    0xFFFFFF, 0xDDE9F5, 0x4A90D0,
+    0x10264A, 0x2E4A6E, 0x8494AA,
+    0x9A1838,
+    0x2C64A0, 26,
+    0xFFFFFF, 0x7EA8D2, 235,
+    0x7C90AA,
+    0xDCE8F4, 0xB6CEE8,
+    0xE4EEF8, 0xBCD2EA, 0x6E9CCC, 0x2E4A6E,
+};
+
+static const Palette *P = &PAL_DARK;
+#define FG       (P->fg)
+#define TEXT     (P->text)
+#define DIM      (P->dim)
+#define EDGE     (P->edge)
+#define WELL     (P->well)
+#define WELLEDGE (P->welledge)
 
 /* ---- rasterizer ------------------------------------------------------------------------------------ */
 #define MAXPT 256
@@ -233,7 +279,8 @@ static float text(NuiCanvas *c, float x, float y, const char *s, float size, uin
     else if (align == AR) x -= w;
     px = c->ox + x * c->s;
     py = c->oy + y * c->s;
-    if (shadow) {
+    /* a shadow only under light text: dark text on the light palette goes without */
+    if (shadow && ((rgb >> 16 & 255) + (rgb >> 8 & 255) + (rgb & 255)) > 3 * 110) {
         float d = 2 * size / 24 * c->s;
         if (d < 1) d = 1;
         c->text(c, s, px + d, py + d, size * c->s, style, wide, 0x000612, 1);
@@ -266,8 +313,7 @@ const NuiHit *nui_hit(const NuiHits *h, int x, int y)
 /* ---- parts ----------------------------------------------------------------------------------------- */
 static void background(NuiCanvas *c)
 {
-    static const Stop g[] = { { 0, ICE }, { .13f, ICE2 }, { .135f, NAVY0 }, { .55f, NAVY1 }, { .88f, NAVY0 },
-                              { .885f, ICE2 }, { 1, ICE } };
+    const Stop *g = P->bg;
     static const float R[4][3] = { { .62f, 26, 22 }, { .48f, 4, 55 }, { .36f, 14, 18 }, { .80f, 3, 40 } };
     static const float Y[4] = { .150f, .165f, .850f, .868f };
     int y, i;
@@ -281,9 +327,9 @@ static void background(NuiCanvas *c)
             c->px[(size_t)y * c->w + x] = 0xFF000000u | rgb;
     }
     for (i = 0; i < 4; i++)
-        ring(c, NUI_W * .70f, NUI_H * .50f, NUI_H * R[i][0], R[i][1], 0x96D7FF, (int)R[i][2]);
+        ring(c, NUI_W * .70f, NUI_H * .50f, NUI_H * R[i][0], R[i][1], P->ring, (int)R[i][2] * P->ring_a / 100);
     for (i = 0; i < 4; i++)
-        line(c, 0, NUI_H * Y[i], NUI_W, NUI_H * Y[i], 1.5f, 0x96D2FF, 55);
+        line(c, 0, NUI_H * Y[i], NUI_W, NUI_H * Y[i], 1.5f, P->ring, 55 * P->ring_a / 100);
 }
 
 /* The chrome frame over every menu screen: slash at the left, wing at the right, glossy blue band. */
@@ -307,9 +353,9 @@ static void panel(NuiCanvas *c, float x0, float y0, float x1, float y1, int opac
     float p[10] = { x0, y0, x1 - k, y0, x1, y0 + k, x1, y1, x0, y1 };
     float wing[8] = { x1 + 3, y0 + k + 4, x1 + 10, y0 + k + 12, x1 + 10, y1 - 26, x1 + 3, y1 - 18 };
     float y;
-    poly2(c, p, 5, teal ? TEAL0 : PANEL, teal ? TEAL1 : PANEL1, opacity);
+    poly2(c, p, 5, teal ? TEAL0 : P->panel0, teal ? TEAL1 : P->panel1, opacity);
     for (y = y0 + 6; y < y1 - 2; y += 7)                     /* the game's scan-line stripes */
-        line(c, x0 + 2, y, x1 - 2, y, 1.2f, 0xAADCFF, 17);
+        line(c, x0 + 2, y, x1 - 2, y, 1.2f, P->stripe, 17 * P->stripe_a / 100);
     outline(c, p, 5, 1.4f, EDGE, 255);
     poly_g(c, wing, 4, CHROME, 4, 255);
 }
@@ -342,7 +388,7 @@ static void footer_bar(NuiCanvas *c, float x, float y, float w)
     float f[24] = { x + 24, y, x + w, y, x + w, y + 8, x + 30, y + 8, x + 10, y + 30, x + w - 150, y + 30,
                     x + w - 120, y + 14, x + w, y + 14, x + w, y + 40, x + w - 160, y + 40, x + w - 166, y + 36,
                     x - 6, y + 36 };
-    poly2(c, in, 4, 0x164A6E, 0x081E34, 255);
+    poly2(c, in, 4, P->foot0, P->foot1, 255);
     poly_g(c, f, 12, CHROME, 4, 255);
     outline(c, f, 12, 1, 0x3C4450, 200);
 }
@@ -365,26 +411,27 @@ static void triangle(NuiCanvas *c, float x0, float y0, float x1, float y1, float
 static void row(NuiCanvas *c, NuiHits *hits, int id, float x0, float y, float x1, float h, const NuiRow *r, int sel)
 {
     float mid = y + h / 2, bx0 = x1 - (x1 - x0) * .44f, bx1 = x1 - 20, lw;
-    uint32_t col = sel ? GOLD : r->disabled ? DIM : WHITE;
+    uint32_t col = sel ? GOLD : r->disabled ? DIM : FG;
     if (sel) {
         selbar(c, x0 + 18, y + 2, x1 - 8, y + h - 2);
         pad(c, x0 + 20, mid, 'A', 13);
-        triangle(c, x0 + 14, y - 1, x0 + 26, y - 1, x0 + 20, y - 7, 0xC8D6E2);
-        triangle(c, x0 + 14, y + h + 1, x0 + 26, y + h + 1, x0 + 20, y + h + 7, 0xC8D6E2);
+        triangle(c, x0 + 14, y - 1, x0 + 26, y - 1, x0 + 20, y - 7, P->tick);
+        triangle(c, x0 + 14, y + h + 1, x0 + 26, y + h + 1, x0 + 20, y + h + 7, P->tick);
     } else
-        rect(c, x0 + 40, y + 2, x1 - 12, y + h - 2, 0x041C3A, 95);
+        rect(c, x0 + 40, y + 2, x1 - 12, y + h - 2, P->row, P->row_a);
     lw = text(c, x0 + 48, mid, r->label, 17, col, NUI_SEMI, 1.14f, AL, 1,
               (r->value ? bx0 : x1) - x0 - 60);
     if (r->note && x0 + 48 + lw + 16 < bx0 - 20) {
         float nx = x0 + 150 > x0 + 48 + lw + 16 ? x0 + 150 : x0 + 48 + lw + 16;
-        text(c, nx, mid + 1, r->note, 12.5f, sel ? TEXT : DIM, NUI_REG, 1, AL, 0, bx0 - nx - 8);
+        text(c, nx, mid + 1, r->note, 12.5f, sel ? 0xCCDCEA : DIM, NUI_REG, 1, AL, 0, bx0 - nx - 8);
     }
     hit(c, hits, NUI_HIT_ROW, id, 0, x0, y, x1, y + h);
     if (r->value) {
         float p[8];
         slant(p, bx0, y + 4, bx1, y + h - 4, 0);
         p[4] = bx1 - 7;
-        poly(c, p, 4, WELL, sel ? 210 : 150);
+        /* the selected box is dark on both palettes: it sits in the crimson bar */
+        poly(c, p, 4, sel ? PAL_DARK.well : WELL, sel ? 210 : P->well_a);
         outline(c, p, 4, 1, sel ? GOLD : WELLEDGE, 255);
         if (!r->disabled) {
             uint32_t a = sel ? GOLD : EDGE;
@@ -412,7 +459,7 @@ static void button(NuiCanvas *c, NuiHits *hits, int id, float x0, float y0, floa
 
 static void section(NuiCanvas *c, float x0, float y, float x1, const char *s)
 {
-    float n = text(c, x0, y, s, 14, WHITE, NUI_BOLD, 1.2f, AL, 1, 0);
+    float n = text(c, x0, y, s, 14, FG, NUI_BOLD, 1.2f, AL, 1, 0);
     line(c, x0 + n + 12, y + 1, x1, y + 1, 1.4f, EDGE, 180);
 }
 
@@ -427,9 +474,9 @@ static float tabs(NuiCanvas *c, NuiHits *hits, float x, float y, const NuiSettin
             outline(c, p, 4, s->sel < 0 ? 2.6f : 1, s->sel < 0 ? GOLD : WHITE, 255);
             text(c, x + w / 2, y + 15, s->tabs[i], 15, 0x0A1C3C, NUI_BOLD, 1.18f, AC, 0, 0);
         } else {
-            poly2(c, p, 4, 0x1A5482, 0x0A2848, 220);
-            outline(c, p, 4, 1, 0x3C82B4, 255);
-            text(c, x + w / 2, y + 15, s->tabs[i], 15, TEXT, NUI_SEMI, 1.18f, AC, 1, 0);
+            poly2(c, p, 4, P->tab0, P->tab1, 220);
+            outline(c, p, 4, 1, P->tabedge, 255);
+            text(c, x + w / 2, y + 15, s->tabs[i], 15, P->tabtext, NUI_SEMI, 1.18f, AC, 1, 0);
         }
         hit(c, hits, NUI_HIT_TAB, i, 0, x, y, x + w, y + 30);
         x += w + 4;
@@ -469,10 +516,10 @@ static void keyslot(NuiCanvas *c, float x0, float y, float x1, const char *s, in
     float p[8];
     slant(p, x0, y, x1, y + 19, 5);
     if (sel) poly2(c, p, 4, CRIMSON0, CRIMSON1, 255);
-    else poly(c, p, 4, WELL, 170);
+    else poly(c, p, 4, WELL, P->light ? P->well_a : 170);
     outline(c, p, 4, sel ? 1.6f : 1, sel ? GOLD : WELLEDGE, 255);
     if (listening) s = "Press a key";
-    text(c, (x0 + x1) / 2, y + 9.5f, *s ? s : "-", 12.5f, sel ? GOLD : *s ? WHITE : DIM, NUI_SEMI, 1, AC, 0,
+    text(c, (x0 + x1) / 2, y + 9.5f, *s ? s : "-", 12.5f, sel ? GOLD : *s ? FG : DIM, NUI_SEMI, 1, AC, 0,
          x1 - x0 - 10);
 }
 
@@ -494,13 +541,13 @@ static void page_controls(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
                 text(c, 373, y + 16, "ALTERNATE", 9.5f, DIM, NUI_BOLD, 1, AC, 0, 0);
             }
             if (i == 12) {
-                text(c, 666, y + 16, "WITH PUCK / ", 9.5f, WHITE, NUI_BOLD, 1, AR, 0, 0);
-                text(c, 668, y + 16, "WITHOUT", 9.5f, GOLD, NUI_BOLD, 1, AL, 0, 0);
+                text(c, 666, y + 16, "WITH PUCK / ", 9.5f, FG, NUI_BOLD, 1, AR, 0, 0);
+                text(c, 668, y + 16, "WITHOUT", 9.5f, P->accent, NUI_BOLD, 1, AL, 0, 0);
             }
             y += 23;
         }
         if (!right)
-            text(c, 46, y + 9.5f, t->label, 14.5f, s->sel == i ? GOLD : WHITE, NUI_SEMI, 1.05f, AL, 1, 160);
+            text(c, 46, y + 9.5f, t->label, 14.5f, s->sel == i ? P->accent : FG, NUI_SEMI, 1.05f, AL, 1, 160);
         else {
             float n, end;
             if (t->badge[1] == 0 && strchr("ABXY", t->badge[0]))
@@ -511,10 +558,10 @@ static void page_controls(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
                 poly_g(c, p, 4, CHROME, 4, 255);
                 text(c, 494, y + 9.5f, t->badge, 9.5f, 0x0C182C, NUI_BOLD, 1, AC, 0, 0);
             }
-            n = text(c, 514, y + 9.5f, t->label, 14.5f, s->sel == i ? GOLD : WHITE, NUI_SEMI, 1.05f, AL, 1, 200);
+            n = text(c, 514, y + 9.5f, t->label, 14.5f, s->sel == i ? P->accent : FG, NUI_SEMI, 1.05f, AL, 1, 200);
             end = 514 + n + 7;
             if (t->without)
-                text(c, end, y + 10, t->without, 12.5f, GOLD, NUI_SEMI, 1, AL, 1, 718 - end);
+                text(c, end, y + 10, t->without, 12.5f, P->accent, NUI_SEMI, 1, AL, 1, 718 - end);
         }
         for (k = 0; k < 2; k++) {
             float x0 = right ? (k ? 820.f : 724.f) : (k ? 322.f : 214.f);
@@ -550,7 +597,7 @@ static void page_rows(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
         section(c, 186, 232, 786, "WHICH TEXTURES");
         return;
     }
-    panel(c, 150, 150, 810, s->f1 ? 562.f : 480.f, 205, 0);
+    panel(c, 150, 150, 810, s->f1 ? 562.f : s->nrows > 8 ? 168.f + s->nrows * 38 : 480.f, 205, 0);
     for (i = 0; i < s->nrows; i++)
         row(c, hits, i, 162, 160.f + i * 38, 800, 34, &s->rows[i], s->sel == i);
 }
@@ -577,6 +624,7 @@ void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
     float ox = c->ox, oy = c->oy;
     int i;
     if (hits) hits->n = 0;
+    P = s->light && !s->f1 ? &PAL_LIGHT : &PAL_DARK;
     if (s->f1) { c->ox += 6 * c->s; c->oy += 6 * c->s; }
     background(c);
     titlebar(c, 16, 22, 928, "SETTINGS", 30);
@@ -632,6 +680,7 @@ void nui_quit(NuiCanvas *c, int sel, NuiHits *hits)
     static const char *const label[2] = { "No, keep playing", "Yes, quit" };
     int i;
     if (hits) hits->n = 0;
+    P = &PAL_DARK;
     poly_g(c, plate, 6, CHROME, 4, 255);                      /* the pause menu's silver plate */
     outline(c, plate, 6, 2, 0x282E38, 255);
     text(c, 260, 33, "Quit Game", 30, WHITE, NUI_BOLD, 1.18f, AC, 1, 360);
@@ -660,6 +709,7 @@ void nui_build(NuiCanvas *c, int done, int total)
     float well[8] = { 70, 168, 450, 168, 450, 192, 70, 192 };
     char line[64];
     float x1;
+    P = &PAL_DARK;
     if (total < 1) total = 1;
     if (done < 0) done = 0;
     if (done > total) done = total;
@@ -681,6 +731,78 @@ void nui_build(NuiCanvas *c, int done, int total)
     rect(c, 150, 282, 370, 312, 0x0A101A, 200);
     pad(c, 176, 297, 'B', 12);
     text(c, 194, 296, "Play now (Esc)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+}
+
+/* The in-game update prompt: the quit prompt's plate and teal panel, three rows or a bar. */
+void nui_update(NuiCanvas *c, const NuiUpdate *u, NuiHits *hits)
+{
+    float plate[12] = { 66, 6, 454, 6, 498, 48, 454, 90, 66, 90, 22, 48 };
+    float sub[8] = { 86, 58, 434, 58, 452, 84, 68, 84 };
+    float well[8] = { 70, 182, 450, 182, 450, 206, 70, 206 };
+    static const char *const offer[3] = { "Update now", "Not now", "Skip this version" };
+    char line[96];
+    int i;
+    P = &PAL_DARK;
+    if (hits) hits->n = 0;
+    poly_g(c, plate, 6, CHROME, 4, 255);
+    outline(c, plate, 6, 2, 0x282E38, 255);
+    text(c, 260, 33, u->stage == NUI_UPD_FAILED ? "Update Failed" : u->stage == NUI_UPD_OFFER ? "Update Available"
+                     : "Updating", 30, WHITE, NUI_BOLD, 1.18f, AC, 1, 400);
+    poly2(c, sub, 4, 0x1E6E82, 0x0A3244, 255);
+    text(c, 260, 71, "NHL Hitz Pro", 16, WHITE, NUI_SEMI, 1.12f, AC, 1, 0);
+    panel(c, 40, 104, 470, 312, 238, 1);
+    if (u->stage == NUI_UPD_OFFER) {
+        snprintf(line, sizeof line, "Version %s is ready", u->version);
+        text(c, 255, 128, line, 19, TEALTXT, NUI_SEMI, 1.14f, AC, 1, 400);
+        snprintf(line, sizeof line, "You have %s. Saves and settings stay.", u->have);
+        text(c, 255, 152, line, 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 400);
+        for (i = 0; i < 3; i++) {
+            NuiRow r;
+            memset(&r, 0, sizeof r);
+            r.label = offer[i];
+            row(c, hits, i, 110, 172.f + i * 44, 404, 36, &r, u->sel == i);
+        }
+    } else if (u->stage == NUI_UPD_FAILED) {
+        NuiRow r;
+        text(c, 255, 134, "The update could not be finished", 18, TEALTXT, NUI_SEMI, 1.12f, AC, 1, 400);
+        text(c, 255, 166, u->msg ? u->msg : "", 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 410);
+        text(c, 255, 190, "It asks again tomorrow.", 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 410);
+        memset(&r, 0, sizeof r);
+        r.label = "Keep playing";
+        row(c, hits, 0, 110, 236, 404, 36, &r, 1);
+    } else {
+        float x1;
+        snprintf(line, sizeof line, u->stage == NUI_UPD_INSTALL ? "Installing %s" : "Downloading %s", u->version);
+        text(c, 255, 140, line, 19, TEALTXT, NUI_SEMI, 1.14f, AC, 1, 400);
+        poly(c, well, 4, WELL, 255);
+        x1 = 72 + (446 - 72) * (u->total > 0 ? (float)((double)u->done / (double)u->total) : 0);
+        if (u->stage == NUI_UPD_INSTALL) x1 = 446;
+        if (x1 > 446) x1 = 446;
+        if (x1 > 73) rect(c, 72, 184, x1, 204, 0x8CD2FF, 255);
+        if (x1 > 73) rect(c, 72, 184, x1, 192, 0xD2F0FF, 110);
+        outline(c, well, 4, 1.4f, WELLEDGE, 255);
+        if (u->stage == NUI_UPD_DOWNLOAD && u->total > 0)
+            snprintf(line, sizeof line, "%.1f of %.1f MB", u->done / 1048576.0, u->total / 1048576.0);
+        else
+            snprintf(line, sizeof line, "%s", u->stage == NUI_UPD_INSTALL ? "Almost done" : "Starting");
+        text(c, 260, 228, line, 17, WHITE, NUI_SEMI, 1.12f, AC, 1, 0);
+        text(c, 255, 262, "The game closes and starts again by itself", 14, TEXT, NUI_REG, 1.08f, AC, 1, 400);
+    }
+    if (u->stage == NUI_UPD_INSTALL) return;
+    if (u->stage == NUI_UPD_OFFER) rect(c, 136, 332, 374, 362, 0x0A101A, 200);
+    else rect(c, 150, 332, 370, 362, 0x0A101A, 200);
+    if (u->stage == NUI_UPD_OFFER) {
+        pad(c, 160, 347, 'A', 12);
+        text(c, 178, 346, "Select", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+        pad(c, 274, 347, 'B', 12);
+        text(c, 292, 346, "Not now", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+    } else if (u->stage == NUI_UPD_DOWNLOAD) {
+        pad(c, 176, 347, 'B', 12);
+        text(c, 194, 346, "Cancel (Esc)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+    } else {
+        pad(c, 176, 347, 'A', 12);
+        text(c, 194, 346, "Keep playing (Enter)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
+    }
 }
 
 /* ---- keys ------------------------------------------------------------------------------------------ */

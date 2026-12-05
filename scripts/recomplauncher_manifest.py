@@ -79,7 +79,8 @@ def _linux_manifest():
             'label': 'Your NHL Hitz Pro Xbox USA disc image or extracted game folder',
             'check': {'file': 'default.xbe', 'xdvdfs': 'default.xbe'},
         },
-        'start': {'program': ['NHLHitzPro.AppImage'], 'args': ['--play']},
+        # the launcher updates the game itself: no update offer of the game's own
+        'start': {'program': ['NHLHitzPro.AppImage'], 'args': ['--play', '--no-update-check']},
         'prepare': {
             'program': ['NHLHitzPro.AppImage'],
             'args': ['--prepare', '--game', '{game}'],
@@ -133,7 +134,7 @@ def _windows_manifest():
             'check': {'file': 'default.xbe', 'xdvdfs': 'default.xbe'},
             'dumps': DUMPS,
         },
-        'start': {'program': ['nhl_hitz_pro_recomp.exe']},
+        'start': {'program': ['nhl_hitz_pro_recomp.exe'], 'args': ['--no-update-check']},
         'prepare': {
             'program': ['nhl_import.exe'],
             'args': ['--prepare', '{game}', '{install}/game_files'],

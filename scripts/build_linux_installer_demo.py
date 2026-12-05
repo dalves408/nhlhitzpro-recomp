@@ -77,7 +77,7 @@ def main():
             (stage / name).write_text(json.dumps(data))
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode='w:gz') as tar:
-            for name in ('installer.py', 'remove-demo.py', 'disc.py', 'side.png'):
+            for name in ('installer.py', 'remove-demo.py', 'disc.py', 'side.png', 'side_light.png'):
                 tar.add(SOURCE / name, arcname=name)
             tar.add(ROOT / 'linux/nhl_ui_tk.py', arcname='nhl_ui_tk.py')
             for name in ('sample-disc.iso', 'sample-disc.json', 'supported-disc.json'):

@@ -94,6 +94,7 @@ extern ptrdiff_t g_xbox_mem_offset;
 
 #ifdef NHL_RELEASE
 #include "nhl_data_dir.h"
+#include "nhl_update.h"
 /* Release build (cmake -DNHL_RELEASE=ON): no logging, no diagnostic switches,
  * and everything the game writes goes to <install folder>\data (a portable
  * layout; %LOCALAPPDATA%\NHLHitzPro only when that cannot be written). */
@@ -547,6 +548,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
 #ifdef NHL_RELEASE
     release_init();
+    nhl_update_start(lpCmdLine);              /* once a day, in the background: a newer release? (nhl_update.c) */
 #endif
 
     printf("=== NHL Hitz Pro - Static Recompilation ===\n");

@@ -7,7 +7,7 @@
 ; it does not ask for the disc and does not copy the 1.5 GB of game files again.
 ; ISCC /DAppVersion=... /DBuildDir=... /DOutSuffix=-debug /DDebugBuild=1 build a local debug installer (see collect_debug.ps1)
 #ifndef AppVersion
-#define AppVersion "1.1.3"
+#define AppVersion "1.1.4"
 #endif
 #ifndef OutSuffix
 #define OutSuffix ""
@@ -49,11 +49,14 @@ SetupIconFile=..\resources\nhl_hitz_pro.ico
 OutputBaseFilename=NHLHitzPro-Setup-{#AppVersion}{#OutSuffix}
 Compression=lzma2
 SolidCompression=yes
-; The game's menus' look: dark pages over the navy and chrome backdrop, the side picture on the first and last
-; pages, the icon at the top right, and the menus' font. The pictures: scripts/make_wizard_art.py.
-WizardStyle=modern dark polar hidebevels
-WizardBackImageFile=wizard_back.png
-WizardImageFile=wizard_image.png
+; The game's menus' look: light pages over a pale ice and chrome backdrop, or dark pages over the navy one when
+; Windows is in dark mode ("dynamic"); the side picture on the first and last pages, the icon at the top right, and
+; the menus' font. The pictures: scripts/make_wizard_art.py.
+WizardStyle=modern dynamic polar hidebevels
+WizardBackImageFile=wizard_back_light.png
+WizardBackImageFileDynamicDark=wizard_back.png
+WizardImageFile=wizard_image_light.png
+WizardImageFileDynamicDark=wizard_image.png
 WizardSmallImageFile=wizard_small_55.png,wizard_small_64.png,wizard_small_80.png,wizard_small_96.png,wizard_small_128.png
 DefaultDialogFontName=Bahnschrift
 ArchiveExtraction=enhanced/nopassword
@@ -109,6 +112,10 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 ; 1.0.x installers registered an uninstaller; this one is portable, so take that entry out of Installed Apps
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#GameGuid}}_is1"; Flags: dontcreatekey deletekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#PackGuid}}_is1"; Flags: dontcreatekey deletekey
+
+[Run]
+; the game's own update (nhl_update.c) runs Setup silently and closes the game; this starts it again
+Filename: "{app}\nhl_hitz_pro_recomp.exe"; WorkingDir: "{app}"; Flags: nowait; Check: RelaunchWanted
 
 [Code]
 var
@@ -296,7 +303,10 @@ var
   B1, B2: TNewButton;
 begin
   NewVer := '{#AppVersion}';
-  OldDir := PreviousAppDir;
+  { the game's own update (nhl_update.c) runs Setup silently with /DIR=<the game's folder>: that folder, not the
+    usual one, is the install to update }
+  OldDir := ExpandConstant('{param:DIR|}');
+  if OldDir <> '' then OldDir := RemoveBackslashUnlessRoot(OldDir) else OldDir := PreviousAppDir;
   UpdateMode := (OldDir <> '') and GameFilesPresent(OldDir);
   if UpdateMode then
   begin
@@ -391,6 +401,12 @@ begin
   end;
 end;
 
+{ setup /RELAUNCH=1 (the game's own update): the game is started again when Setup is done }
+function RelaunchWanted: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 { No disc is needed when the game files are already in the chosen folder. }
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
@@ -418,7 +434,7 @@ begin
     if (Trim(SrcEdit.Text) = '') or
        not (FileExists(Trim(SrcEdit.Text)) or DirExists(Trim(SrcEdit.Text))) then
     begin
-      MsgBox('Select an existing disc image or folder.', mbError, MB_OK);
+      SuppressibleMsgBox('Select an existing disc image or folder.', mbError, MB_OK, IDOK);
       Result := False;
     end;
 end;
@@ -473,8 +489,8 @@ begin
       else
         Msg := 'The game files could not be copied.';
       end;
-      MsgBox(Msg + #13#10#13#10 + 'NHL Hitz Pro was installed but cannot start yet. ' +
-        'Run Setup again and select a correct disc image or folder.', mbError, MB_OK);
+      SuppressibleMsgBox(Msg + #13#10#13#10 + 'NHL Hitz Pro was installed but cannot start yet. ' +
+        'Run Setup again and select a correct disc image or folder.', mbError, MB_OK, IDOK);
     end;
   end;
   if (CurStep = ssPostInstall) and GameFilesPresent(ExpandConstant('{app}')) then InstallTexturePack;

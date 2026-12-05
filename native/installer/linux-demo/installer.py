@@ -17,9 +17,9 @@ from disc import validate as validate_disc
 ROOT = Path(__file__).resolve().parent
 # nhl_ui_tk.py is beside this file in a package, and in linux/ in the source tree
 sys.path.append(str(ROOT.parents[2] / 'linux') if len(ROOT.parents) > 2 else str(ROOT))
-BG, BAR, FIELD, LINE = '#101b34', '#081022', '#050c1c', '#30769e'
-FG, MUTED, GOLD = '#ccdcea', '#7a96b2', '#f6e26a'
-BUTTON, BUTTON_HOT = '#1a5a90', '#2878b8'
+# the window's colours: set by gui() from nhl_ui_tk's palette (light, or navy when the desktop is in dark mode)
+BG = BAR = FIELD = LINE = FG = MUTED = BUTTON = BUTTON_HOT = ''
+GOLD, WHITE = '#f6e26a', '#f6f9fc'
 CRIMSON, CRIMSON_HOT, CRIMSON_EDGE = '#961634', '#be2448', '#ec8296'
 
 
@@ -148,6 +148,10 @@ def gui(backend=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     import nhl_ui_tk as ui
+    global BG, BAR, FIELD, LINE, FG, MUTED, BUTTON, BUTTON_HOT
+    dark = ui.use_theme()
+    BG, BAR, FIELD, LINE, FG, MUTED, BUTTON, BUTTON_HOT = (ui.hx(c) for c in (
+        ui.BG, ui.BAR, ui.FIELD, ui.LINE, ui.FG, ui.MUTED, ui.BUTTON, ui.BUTTON_HOT))
     root = tk.Tk()
     root.title('NHL Hitz Pro • Linux Setup' + (' Demo' if backend.is_demo else ' — ' + getattr(backend, 'version', 'Test')))
     root.geometry('880x600')
@@ -158,7 +162,7 @@ def gui(backend=None):
     root.configure(bg=BG)
     style.configure('.', background=BG, foreground=FG, fieldbackground=FIELD, bordercolor=LINE,
                     lightcolor=LINE, darkcolor=LINE, troughcolor=FIELD, focuscolor=GOLD)
-    style.configure('TButton', padding=(16, 9), background=BUTTON, font=('DejaVu Sans', 10, 'bold'))
+    style.configure('TButton', padding=(16, 9), background=BUTTON, foreground=WHITE, font=('DejaVu Sans', 10, 'bold'))
     style.map('TButton', background=[('disabled', FIELD), ('active', BUTTON_HOT)], foreground=[('disabled', MUTED)])
     style.configure('Next.TButton', background=CRIMSON, foreground=GOLD, bordercolor=CRIMSON_EDGE)
     style.map('Next.TButton', background=[('disabled', FIELD), ('active', CRIMSON_HOT)],
@@ -173,7 +177,7 @@ def gui(backend=None):
     image = tk.PhotoImage(file=str(ROOT / 'icon.png'))
     image = image.subsample(max(1, (image.width() + 143) // 144))
     root.iconphoto(True, image)
-    side_file = ROOT / 'side.png'
+    side_file = ROOT / ('side.png' if dark else 'side_light.png')
     side = tk.PhotoImage(file=str(side_file)) if side_file.is_file() else image
     tk.Label(sidebar, image=side, bg=BG, borderwidth=0).pack(anchor='n')
     shell = tk.Frame(root, bg=BG)

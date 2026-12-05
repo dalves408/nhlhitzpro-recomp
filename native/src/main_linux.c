@@ -68,6 +68,8 @@ static int make_dirs(char *path)
     return !mkdir(path,0700) || errno==EEXIST;
 }
 
+#include "nhl_update.h"
+
 int main(int argc, char **argv)
 {
     if(argc==2&&!strcmp(argv[1],"--build-info")){
@@ -93,6 +95,7 @@ int main(int argc, char **argv)
     if (!make_dirs(saves)) { perror(saves); return 1; }
     setvbuf(stdout,NULL,_IONBF,0); setvbuf(stderr,NULL,_IONBF,0);
     fprintf(stderr,"=== NHL Hitz Pro — native Linux ===\nGame: %s\nSaves: %s\n",game,saves);
+    nhl_update_start(NULL);   /* AppImage: once a day, in the background; shown in the game's menu (nhl_update_linux.c) */
     FILE *f=fopen(xbe,"rb");
     if (!f) { perror(xbe); return 1; }
     fseek(f,0,SEEK_END); long size=ftell(f); rewind(f);

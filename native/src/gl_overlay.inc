@@ -10,6 +10,7 @@
 #include "../ui/nhl_ui.h"           /* the menus' drawing, shared with Windows */
 #include "gl_ui_font.h"
 #include "../overrides/linux/nhl_keymap.h"
+#include "nhl_update.h"            /* the update menu (ov_mode 4): nhl_update_linux.c, as backend_d3d11.c */
 extern int xbox_InputSdlKeyToVk(int key);          /* keyboard_sdl.c */
 extern void nhl_keymap_reload(void);               /* keyboard.c override */
 static int ov_page,ov_col,ov_listen,ov_dirty;static unsigned char ov_keys[NHL_KEYMAP_COUNT][2];static char ov_msg[96];
@@ -279,12 +280,21 @@ static void ov_quad(GLuint tex,float x0,float y0,float x1,float y1)
     float q[24]={x0,y0,0,0, x1,y0,1,0, x1,y1,1,1, x0,y0,0,0, x1,y1,1,1, x0,y1,0,1};
     glBindTexture(GL_TEXTURE_2D,tex);glBufferData(GL_ARRAY_BUFFER,sizeof q,q,GL_STREAM_DRAW);glDrawArrays(GL_TRIANGLES,0,6);
 }
+static int upd_sel,upd_offered,upd_drawn;static long long upd_step;static Uint32 upd_installing;
+static void upd_fill(NuiUpdate *u)
+{
+    int st=nhl_update_state();memset(u,0,sizeof *u);
+    u->stage=st==NHL_UPD_DOWNLOADING?NUI_UPD_DOWNLOAD:st==NHL_UPD_READY?NUI_UPD_INSTALL:st==NHL_UPD_FAILED?NUI_UPD_FAILED:NUI_UPD_OFFER;
+    u->sel=upd_sel;u->version=nhl_update_version();u->have=nhl_update_have();u->msg=nhl_update_error();
+    nhl_update_progress(&u->done,&u->total);
+}
 /* Draws the open menu at pw x ph and uploads it. */
 static void ov_render(int pw,int ph,float sc)
 {
     uint32_t *buf=(uint32_t*)calloc((size_t)pw*ph,4);if(!buf)return;
     NuiCanvas c;memset(&c,0,sizeof c);c.px=buf;c.w=pw;c.h=ph;c.s=sc;c.text=ov_nui_text;
-    if(ov_mode!=2)nui_quit(&c,ov_qsel,&ov_hits);
+    if(ov_mode==4){NuiUpdate u;upd_fill(&u);nui_update(&c,&u,&ov_hits);}
+    else if(ov_mode!=2)nui_quit(&c,ov_qsel,&ov_hits);
     else{
         NuiSettings u;static char val[IT_CLOSE][96];memset(&u,0,sizeof u);
         u.f1=1;u.tabs[0]="VIDEO";u.tabs[1]="CONTROLS";u.ntabs=2;u.tab=ov_page;u.page=ov_page?NUI_PAGE_CONTROLS:NUI_PAGE_VIDEO;
@@ -299,8 +309,8 @@ static void ov_render(int pw,int ph,float sc)
 }
 static void ov_draw(int cw,int ch)
 {
-    int quit=ov_mode!=2,dw=quit?NUI_QUIT_W:NUI_F1_W,dh=quit?NUI_QUIT_H:NUI_F1_H;
-    float sc=cw*(quit?0.92f:0.97f)/dw,sy=ch*(quit?NUI_QUIT_H/576.0f:0.94f)/dh;if(sy<sc)sc=sy;
+    int quit=ov_mode!=2,dw=ov_mode==4?NUI_UPDATE_W:quit?NUI_QUIT_W:NUI_F1_W,dh=ov_mode==4?NUI_UPDATE_H:quit?NUI_QUIT_H:NUI_F1_H;
+    float sc=cw*(quit?0.92f:0.97f)/dw,sy=ch*(quit?dh/576.0f:0.94f)/dh;if(sy<sc)sc=sy;
     int pw=(int)(dw*sc+.5f),ph=(int)(dh*sc+.5f);if(pw<1||ph<1)return;
     ov_gl_init();
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glViewport(0,0,cw,ch);
@@ -340,8 +350,39 @@ static void ov_restart(void)
 }
 static void ov_settings_close(void){ov_close();}   /* item 27: no option needs a restart (mode 3 / ov_restart unused) */
 enum{OV_UP,OV_DOWN,OV_LEFT,OV_RIGHT,OV_OK,OV_BACK,OV_YES,OV_NO,OV_TAB,OV_CLEAR};
+/* The update menu (ov_mode 4): opens by itself once, when the background check finds a newer version. */
+static void upd_action(int a)
+{
+    int st=nhl_update_state();ov_dirty=1;
+    if(st==NHL_UPD_OFFER){
+        if(a==OV_UP&&upd_sel>0)upd_sel--;else if(a==OV_DOWN&&upd_sel<2)upd_sel++;else if(a==OV_TAB)upd_sel=(upd_sel+1)%3;
+        else if(a==OV_OK){if(upd_sel==0){nhl_update_download();return;}if(upd_sel==2)nhl_update_skip();else nhl_update_later();ov_close();}
+        else if(a==OV_BACK){nhl_update_later();ov_close();}
+    }else if(st==NHL_UPD_DOWNLOADING){if(a==OV_BACK)nhl_update_cancel();}   /* upd_tick closes the menu once it has stopped */
+    else if(st==NHL_UPD_FAILED){if(a==OV_OK||a==OV_BACK){nhl_update_later();ov_close();}}
+}
+/* Each paused frame: progress, a cancelled download's end, and the install (the new AppImage starts the game again). */
+static void upd_tick(void)
+{
+    int st=nhl_update_state();long long d=0,t=0;
+    if(st==NHL_UPD_NONE){ov_close();return;}
+    if(st==NHL_UPD_READY){
+        if(!upd_installing){upd_installing=SDL_GetTicks()|1;ov_dirty=1;return;}
+        if(SDL_GetTicks()-upd_installing<400)return;                 /* the "Installing" picture is seen first */
+        if(nhl_update_install())ov_quit("update: the new AppImage starts the game again");
+        upd_installing=0;st=nhl_update_state();
+    }
+    nhl_update_progress(&d,&t);
+    if(st!=upd_drawn||(d>>18)!=upd_step){upd_drawn=st;upd_step=d>>18;ov_dirty=1;}
+}
+static void upd_open_poll(void)
+{
+    if(ov_mode||upd_offered||nhl_update_state()!=NHL_UPD_OFFER)return;
+    upd_offered=1;upd_sel=0;upd_drawn=NHL_UPD_OFFER;upd_step=0;upd_installing=0;ov_open(4);
+}
 static void ov_action(int a)
 {
+    if(ov_mode==4){upd_action(a);return;}
     if(ov_mode==3){   /* restart prompt: same keys/buttons as the quit prompt */
         if(a==OV_LEFT||a==OV_RIGHT||a==OV_TAB||a==OV_UP||a==OV_DOWN)ov_qsel^=1;
         else if(a==OV_OK){if(ov_qsel)ov_restart();ov_close();}
@@ -411,7 +452,8 @@ static int ov_event(const SDL_Event *e)
     if(e->type==SDL_KEYDOWN){SDL_Keycode k=HITZ_KEYSYM(*e);
         if(!ov_mode){if(e->key.repeat)return 0;if(k==SDLK_ESCAPE){ov_open(1);return 1;}if(k==SDLK_F1){ov_open(2);return 1;}return 0;}
         if(ov_mode==2&&ov_listen){if(!e->key.repeat)ov_listen_key(xbox_InputSdlKeyToVk((int)k));return 1;}
-        if(k==SDLK_ESCAPE){if(ov_mode==2)ov_settings_close();else ov_close();return 1;}
+        if(k==SDLK_ESCAPE){if(ov_mode==2)ov_settings_close();else if(ov_mode==4)ov_action(OV_BACK);else ov_close();return 1;}
+        if(k==SDLK_F1&&ov_mode==4)return 1;
         if(k==SDLK_F1){if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);return 1;}
         switch(k){case SDLK_UP:ov_action(OV_UP);break;case SDLK_DOWN:ov_action(OV_DOWN);break;case SDLK_LEFT:ov_action(OV_LEFT);break;
         case SDLK_RIGHT:ov_action(OV_RIGHT);break;case SDLK_TAB:ov_action(OV_TAB);break;case SDLK_RETURN:case SDLK_KP_ENTER:case SDLK_SPACE:ov_action(OV_OK);break;
@@ -425,7 +467,7 @@ static int ov_event(const SDL_Event *e)
      if(e->type==SDL_CONTROLLERBUTTONDOWN){
         if(HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_BACK){pad_back=1;return 0;}
         if(HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_START&&pad_back){
-            if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);
+            if(ov_mode==4){}else if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);
             return 1;}
      }}
     if(ov_mode==2&&ov_listen&&e->type==SDL_CONTROLLERBUTTONDOWN){      /* a key is wanted: B or Start cancels */
@@ -453,7 +495,7 @@ static void ov_pause(Target *r)
 {
     int shot=getenv("RECOMP_OVERLAY_SHOT")!=NULL;
     const char *hv=getenv("RECOMP_OVERLAY_HOLD_MS");Uint32 hold=hv?(Uint32)atoi(hv):0,t0=SDL_GetTicks();   /* test only: auto-close */
-    while(ov_mode){if(hold&&SDL_GetTicks()-t0>hold){ov_close();break;}int w,h;SDL_GL_GetDrawableSize(window,&w,&h);
+    while(ov_mode){if(ov_mode==4){upd_tick();if(!ov_mode)break;}if(hold&&SDL_GetTicks()-t0>hold){ov_close();break;}int w,h;SDL_GL_GetDrawableSize(window,&w,&h);
         if(r)ov_blit_frame(r,w,h);else{glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
         ov_draw(w,h);SDL_GL_SwapWindow(window);SDL_Delay(8);events();
         if(shot&&ov_mode)SDL_Delay(1);}

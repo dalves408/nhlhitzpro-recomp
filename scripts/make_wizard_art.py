@@ -3,8 +3,8 @@ native/ui/nhl_ui.c). All of it is drawn here: no game textures, manual scans or 
 
     python scripts/make_wizard_art.py          (Windows: the lettering is Bahnschrift)
 
-Writes into native/installer/: wizard_back.png, wizard_image.png, wizard_small_<n>.png (the .iss files) and
-linux-demo/side.png (the Linux installer). The results are committed; run this again only to
+Writes into native/installer/: wizard_back[_light].png, wizard_image[_light].png, wizard_small_<n>.png (the .iss
+files; the plain names are the dark pictures) and linux-demo/side[_light].png (the Linux installer). The results are committed; run this again only to
 change them. Needs Pillow."""
 import math
 import os
@@ -88,7 +88,8 @@ class Canvas:
         layer = Image.new('RGBA', (int(n) + 2 * pad, int(size * self.s * 1.8)), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         shadow = 2 * size / 24 * self.s
-        for off, c in ((shadow, (0, 6, 18, 210)), (0, colour + (255,))):
+        layers = ((shadow, (0, 6, 18, 210)), (0, colour + (255,))) if sum(colour) > 330 else ((0, colour + (255,)),)
+        for off, c in layers:                  # no shadow under dark text
             cx = pad + off
             for ch in (s if track else [s]):
                 d.text((cx, layer.height / 2 + off), ch, font=f, fill=c, anchor='lm')
@@ -100,16 +101,22 @@ class Canvas:
         self.im.alpha_composite(layer, (int(x * self.s - (pad + n / 2) * wide), int(y * self.s - layer.height / 2)))
 
 
-def side():
+# the light pictures (Windows Setup when Windows is not in dark mode, Linux Setup when the desktop is not)
+L_ICE, L_ICE2, L_BODY0, L_BODY1 = (180, 210, 234), (141, 180, 216), (232, 240, 248), (250, 252, 254)
+L_RING, L_FG, L_TEXT = (60, 120, 180), (16, 38, 74), (46, 74, 110)
+
+
+def side(light=False):
     """The Welcome and Finished pages' side picture (164:314)."""
     w, h = 246, 471
     c = Canvas(w, h, 410 * 2 / w)
+    ice, ice2, body0, body1 = (L_ICE, L_ICE2, L_BODY0, L_BODY1) if light else (ICE, ICE2, NAVY0, NAVY1)
     c.poly([(0, 0), (w, 0), (w, h), (0, h)],
-           grad=[(0, ICE), (.13, ICE2), (.135, NAVY0), (.55, NAVY1), (.88, NAVY0), (.885, ICE2), (1, ICE)])
+           grad=[(0, ice), (.13, ice2), (.135, body0), (.55, body1), (.88, body0), (.885, ice2), (1, ice)])
     for r, wd, a in ((292, 26, 22), (226, 4, 55), (170, 14, 18)):
-        c.ring(172, 236, r, wd, a)
+        c.ring(172, 236, r, wd, a * 2 // 3 if light else a, L_RING if light else (150, 215, 255))
     for y in (.150, .165, .850, .868):
-        c.line([(0, h * y), (w, h * y)], (150, 210, 255), 1.5, 55)
+        c.line([(0, h * y), (w, h * y)], L_RING if light else (150, 210, 255), 1.5, 40 if light else 55)
     c.poly([(8, 20), (238, 20), (238, 150), (8, 150)], grad=[(0, (30, 90, 170)), (1, (8, 24, 66))])
     c.poly([(0, 12), (190, 12), (204, 4), (246, 4), (246, 22), (220, 22), (212, 16), (24, 16), (40, 34), (26, 34)],
            grad=CHROME)
@@ -123,27 +130,33 @@ def side():
     c.poly([(16, 352), (230, 352), (216, 384), (2, 384)], grad=[(0, CRIMSON0), (1, CRIMSON1)])
     c.text(117, 368, 'PC RECOMPILATION', 14.5, GOLD, wide=1.08)
     for i, s in enumerate(('Original Xbox NHL Hitz Pro,', 'native on Windows and Linux')):
-        c.text(123, 408 + i * 21, s, 13.5, TEXT, 'Regular')
+        c.text(123, 408 + i * 21, s, 13.5, L_TEXT if light else TEXT, 'SemiBold' if light else 'Regular')
     return c.im.resize((410, 785), Image.LANCZOS)
 
 
-def back():
-    """Behind every Setup page (497:360): the menus' navy and rings, with the title frame behind the heading."""
+def back(light=False):
+    """Behind every Setup page (497:360): the menus' navy and rings, with the title frame behind the heading.
+    Light: pale ice, and a pale band under the heading (Setup writes it in black there)."""
     w, h = 745, 540
     c = Canvas(w, h, 1491 * 2 / w)
-    c.poly([(0, 0), (w, 0), (w, h), (0, h)], grad=[(0, (18, 31, 60)), (1, (6, 10, 22))])
+    c.poly([(0, 0), (w, 0), (w, h), (0, h)],
+           grad=[(0, (246, 249, 252)), (1, (224, 234, 245))] if light else [(0, (18, 31, 60)), (1, (6, 10, 22))])
     for r, wd, a in ((340, 22, 12), (270, 3, 34), (420, 2, 24)):
-        c.ring(610, 300, r, wd, a, (130, 200, 255))
-    c.poly([(0, 8), (640, 8), (614, 66), (0, 66)], grad=[(0, (30, 84, 160)), (1, (9, 24, 58))], alpha=235)
+        c.ring(610, 300, r, wd, a, L_RING if light else (130, 200, 255))
+    c.poly([(0, 8), (640, 8), (614, 66), (0, 66)],
+           grad=[(0, (222, 234, 247)), (1, (192, 214, 238))] if light else [(0, (30, 84, 160)), (1, (9, 24, 58))],
+           alpha=235)
     c.poly([(0, 2), (600, 2), (614, -4), (700, -4), (700, 6), (656, 6), (628, 68), (540, 68), (550, 60),
             (622, 60), (646, 8), (0, 8)], grad=CHROME)
-    c.line([(0, 486), (w, 486)], EDGE, 1.5, 70)
+    c.line([(0, 486), (w, 486)], (74, 144, 208) if light else EDGE, 1.5, 70)
     return c.im.resize((1491, 1080), Image.LANCZOS).convert('RGB')
 
 
 def main():
     side().convert('RGB').save(OUT / 'wizard_image.png')
     back().save(OUT / 'wizard_back.png')
+    side(True).convert('RGB').save(OUT / 'wizard_image_light.png')
+    back(True).save(OUT / 'wizard_back_light.png')
     icon = Image.open(ICON).convert('RGBA')
     for n in SMALL_SIZES:
         inner = round(n * .84)                  # clear of the page's edge and the title frame
@@ -151,7 +164,8 @@ def main():
         small.alpha_composite(icon.resize((inner, inner), Image.LANCZOS), ((n - inner) // 2,) * 2)
         small.save(OUT / f'wizard_small_{n}.png')
     # the Linux installer's window is 880 x 600
-    side().convert('RGB').resize((313, 600), Image.LANCZOS).crop((26, 0, 286, 600)).save(OUT / 'linux-demo' / 'side.png')
+    for light, name in ((False, 'side.png'), (True, 'side_light.png')):
+        side(light).convert('RGB').resize((313, 600), Image.LANCZOS).crop((26, 0, 286, 600)).save(OUT / 'linux-demo' / name)
     print('wrote the wizard pictures to', OUT)
 
 

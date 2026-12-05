@@ -51,6 +51,7 @@ typedef struct {
 
 typedef struct {
     int f1;                    /* the in-game menu: chrome rim, pad hints */
+    int light;                 /* the light palette (the settings program out of dark mode); not with f1 */
     const char *tabs[3];
     int ntabs, tab, page;
     NuiRow rows[12];
@@ -73,6 +74,19 @@ void nui_quit(NuiCanvas *c, int sel, NuiHits *hits);
 #define NUI_BUILD_W 520
 #define NUI_BUILD_H 330
 void nui_build(NuiCanvas *c, int done, int total);
+
+/* The in-game update prompt (NUI_UPDATE_W x NUI_UPDATE_H, transparent around it): the offer (three rows: Update now,
+ * Not now, Skip this version), the download with its bar, "installing", or a failure (one row: Keep playing). */
+#define NUI_UPDATE_W 520
+#define NUI_UPDATE_H 380
+enum { NUI_UPD_OFFER, NUI_UPD_DOWNLOAD, NUI_UPD_INSTALL, NUI_UPD_FAILED };
+typedef struct {
+    int stage, sel;
+    const char *version, *have;    /* "1.1.4", "1.1.3" */
+    const char *msg;               /* NUI_UPD_FAILED: what went wrong */
+    long long done, total;         /* NUI_UPD_DOWNLOAD: bytes */
+} NuiUpdate;
+void nui_update(NuiCanvas *c, const NuiUpdate *u, NuiHits *hits);
 
 /* ---- the controls page's keys --------------------------------------------------------------------- */
 extern const int nui_key_order[NUI_KEYS];          /* screen position -> keymap action */

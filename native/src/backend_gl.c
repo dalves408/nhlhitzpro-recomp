@@ -758,6 +758,7 @@ static void flip(void)
              {int cl=am==2&&strstr(o,"close"),ye=strstr(o,"yes")!=NULL,la=strstr(o,"later")!=NULL;
               {const char *all=getenv("RECOMP_OVERLAY_AT"),*nx=all?strchr(all,';'):NULL;if(nx){char t[512];snprintf(t,sizeof t,"%s",nx+1);setenv("RECOMP_OVERLAY_AT",t,1);at=-2;}else unsetenv("RECOMP_OVERLAY_AT");}   /* "a;b;c": next step */
               if(cl){ov_settings_close();if(ye){ov_qsel=1;ov_action(OV_OK);}else if(la)ov_action(OV_BACK);}}}}   /* test hook (item 24/25) */   /* "...settings,hires": also toggle Hi-res (writes settings.ini) */   /* test hook: open an overlay at a flip */
+        if(!ov_mode)upd_open_poll();   /* the update menu, once, when the background check found a newer version */
         if(ov_mode)ov_pause(r);
     }
     hitz_gl_pack_pump(flips);

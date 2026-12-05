@@ -42,10 +42,10 @@ Get the files from the [latest release](https://github.com/dalves408/nhlhitzpro-
 
 | | File | What it is |
 |---|---|---|
-| **Windows** | `NHLHitzPro-Setup-1.1.3.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
-| | `NHLHitzPro-v1.1.3-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
-| **Linux** | `NHLHitzPro-1.1.3-x86_64.AppImage` | The whole game in one file, with its own Setup |
-| | `NHLHitzPro-1.1.3-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
+| **Windows** | `NHLHitzPro-Setup-1.1.4.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
+| | `NHLHitzPro-v1.1.4-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
+| **Linux** | `NHLHitzPro-1.1.4-x86_64.AppImage` | The whole game in one file, with its own Setup |
+| | `NHLHitzPro-1.1.4-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
 
 The Windows installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
@@ -79,7 +79,7 @@ On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows
 
 **Windows**
 
-1. Run `NHLHitzPro-Setup-1.1.3.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
+1. Run `NHLHitzPro-Setup-1.1.4.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
 2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
 3. Optionally tick the **hi-res texture pack** task (off by default; see below).
 4. Start **NHL Hitz Pro** from the Start menu.
@@ -102,6 +102,8 @@ Controllers go through SDL3, so Xbox, PlayStation, Switch and most other pads wo
 Saves, settings and logs are in the `data` folder beside the AppImage (older files from `~/.local/share/nhlhitzpro` are moved there on the first start). If the game stops or doesn't start, run it from a terminal: it prints the log path and the last lines of the log.
 
 </details>
+
+**Updates.** From 1.1.4 the game looks for a newer release once a day and offers it in its own menu (Update now, Not now, Skip this version), so nothing pops up outside the game. Update now downloads it, checks it against the release and restarts the game; saves, settings and game files stay. It never holds up an offline start, and "Check for updates" in the settings turns it off. RecompLauncher installs are updated by RecompLauncher instead. The AppImage also carries update information for AppImageUpdate.
 
 <details>
 <summary><b>Portable install folder</b></summary>

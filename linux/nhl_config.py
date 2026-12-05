@@ -88,7 +88,13 @@ VIDEO = [
     ("Frame rate", "frame_rate", T_FPS, V_FPS, 1, True),
     ("SMAA anti-aliasing", "smaa", T_OFFON, V_OFFON, 0, True),
     ("Anisotropic filter", "anisotropy", T_ANISO, V_ANISO, 0, True),
+    ("Check for updates", "update:check", T_OFFON, V_OFFON, 1, True),     # [update] check; not in the F1 menu
 ]
+
+
+def section_key(key):
+    """settings.ini section and key of a VIDEO row: [display] unless the key is "section:key"."""
+    return tuple(key.split(":", 1)) if ":" in key else ("display", key)
 TEX = [("enabled", "Hi-res textures", 0), ("rink", "Rink", 1), ("logos", "Logos", 1),
        ("jerseys", "Jerseys", 1), ("glow", "Glow", 1), ("other", "Other", 1)]
 TEX_NOTE = ["", "ice, boards, glass, center-ice logo", "team and league art", "jerseys, numbers, names",
@@ -98,7 +104,7 @@ VIDEO_HELP = ["The size the game is drawn at. 1x is the Xbox's 640x480.", "Start
               "Widescreen shows more rink. Menus keep their shape.",
               "Fills the window instead of keeping the picture's shape.", "Waits for the screen, which stops tearing.",
               "Above 60 the game is smoother at the same speed.", "Smooths jagged edges (SMAA, Ultra quality).",
-              "Keeps the ice and boards sharp at an angle."]
+              "Keeps the ice and boards sharp at an angle.", "Once a day at start-up; asks before it updates."]
 # The controls page, as native/ui/nhl_ui.c: heading, keymap id, button badge, label with the puck, without it
 _LEFT = [("MOVE", "lstick_up", "", "Move up", ""), ("", "lstick_down", "", "Move down", ""),
          ("", "lstick_left", "", "Move left", ""), ("", "lstick_right", "", "Move right", ""),
@@ -141,6 +147,7 @@ class App:
                     continue
                 break
         # sized for the screen's DPI, never larger than the screen
+        ui.use_theme()                  # light, or the game's navy when the desktop is in dark mode
         scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
         scale = min(scale, root.winfo_screenwidth() * 0.95 / 960, root.winfo_screenheight() * 0.88 / 640)
         self.canvas = tk.Canvas(root, width=int(960 * scale), height=int(640 * scale), highlightthickness=0,
@@ -162,7 +169,7 @@ class App:
     def load(self):
         cp = configparser.ConfigParser(); cp.optionxform = str; cp.read(ini_path())
         for n, (label, key, texts, values, d, ok) in enumerate(VIDEO):
-            try: self.vsel[n] = nearest(values, cp.getint("display", key))
+            try: self.vsel[n] = nearest(values, cp.getint(*section_key(key)))
             except Exception: self.vsel[n] = d
             if key == "smaa" and not cp.has_option("display", key) and cp.has_option("display", "msaa"):
                 try: self.vsel[n] = 1 if cp.getint("display", "msaa") > 1 else 0   # an older file: any MSAA is SMAA on
@@ -212,7 +219,7 @@ class App:
         if self.page == 1:
             self.draw_controls()
         else:
-            k.panel(150, 150, 810, 480 if self.page == 0 else 540)
+            k.panel(150, 150, 810, 168 + len(VIDEO) * 38 if self.page == 0 else 540)
             if self.page == 0:
                 for n, (label, key, texts, values, d, ok) in enumerate(VIDEO):
                     k.row(162, 160 + n * 38, 800, 34, label, texts[self.vsel[n]] if ok else "Not on Linux",
@@ -248,10 +255,10 @@ class App:
                     k.text(264, y + 16, "KEY", 9, ui.DIM, anchor="center", shadow=False)
                     k.text(373, y + 16, "ALTERNATE", 9, ui.DIM, anchor="center", shadow=False)
                 if n == 12:
-                    k.text(666, y + 16, "WITH PUCK / ", 9, ui.WHITE, anchor="e", shadow=False)
-                    k.text(668, y + 16, "WITHOUT", 9, ui.GOLD, shadow=False)
+                    k.text(666, y + 16, "WITH PUCK / ", 9, ui.FG, anchor="e", shadow=False)
+                    k.text(668, y + 16, "WITHOUT", 9, ui.ACCENT, shadow=False)
                 y += 23
-            colour = ui.GOLD if self.sel == n else ui.WHITE
+            colour = ui.ACCENT if self.sel == n else ui.FG
             if not right:
                 k.text(46, y + 9.5, with_, 12.5, colour, maxw=160)
             else:
@@ -262,7 +269,7 @@ class App:
                     k.text(494, y + 9.5, badge, 8.5, (12, 24, 44), anchor="center", shadow=False)
                 w = k.text(514, y + 9.5, with_, 12.5, colour, maxw=200)
                 if without:
-                    k.text(521 + w, y + 10, without, 10.5, ui.GOLD, maxw=197 - w)
+                    k.text(521 + w, y + 10, without, 10.5, ui.ACCENT, maxw=197 - w)
             for slot in range(2):
                 x0, x1 = ((724, 812), (820, 906))[slot] if right else ((214, 314), (322, 424))[slot]
                 sel = self.sel == n and self.col == slot
@@ -394,10 +401,10 @@ class App:
     def save(self):
         p = ini_path(); os.makedirs(os.path.dirname(p), exist_ok=True)
         cp = configparser.ConfigParser(); cp.optionxform = str; cp.read(p)
-        for s in ("display", "textures"):
+        for s in ("display", "textures", "update"):
             if not cp.has_section(s): cp.add_section(s)
         for n, (label, key, texts, values, d, ok) in enumerate(VIDEO):
-            if ok: cp.set("display", key, str(values[self.vsel[n]]))
+            if ok: cp.set(*section_key(key), str(values[self.vsel[n]]))
         for n, (key, label, d) in enumerate(TEX): cp.set("textures", key, str(self.tex[n]))
         tmp = p + ".tmp"
         with open(tmp, "w") as f: cp.write(f, space_around_delimiters=False)

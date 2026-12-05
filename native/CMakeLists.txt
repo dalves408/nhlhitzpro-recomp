@@ -238,6 +238,9 @@ if(NHL_SDL3)
 endif()
 if(NHL_RELEASE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE NHL_RELEASE=1)
+    # the once-a-day update check (src/nhl_update.c; shown in the game's own menu): WinHTTP, SHA-256
+    target_sources(${PROJECT_NAME} PRIVATE src/nhl_update.c)
+    target_link_libraries(${PROJECT_NAME} PRIVATE winhttp bcrypt version shell32)
     # kernel_thunks.c override: no xbox_kernel.log file (the stock one opens it in the cwd).
     get_target_property(kernel_sources2 xbox_kernel SOURCES)
     list(REMOVE_ITEM kernel_sources2 kernel_thunks.c)

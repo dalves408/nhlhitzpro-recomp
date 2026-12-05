@@ -209,6 +209,9 @@ def check_glibc(root):
                          + '\n'.join(too_new))
 
 
+UPDATE_INFO = 'gh-releases-zsync|dalves408|nhlhitzpro-recomp|latest|NHLHitzPro-*-x86_64.AppImage.zsync'
+
+
 def release_names(version):
     """The AppImage and RecompLauncher tar.gz file names. The AppImage catalog (appimage.github.io) wants no
     'linux' in an AppImage's name; the tar.gz keeps its old name, which the AUR package nhl-hitz-pro-bin downloads."""
@@ -221,6 +224,8 @@ def package_appimage(root, output, version, tool, runtime, project, args):
     The only files released are the AppImage and the RecompLauncher tar.gz.
     Build it on the oldest Ubuntu LTS still in standard support (22.04), so it runs on that glibc and newer."""
     shutil.copyfile(project / 'native/installer/linux/appimage.py', root / 'appimage.py')
+    # the game's in-game update offer runs this with the bundled Python (src/nhl_update_linux.c)
+    shutil.copyfile(project / 'native/installer/linux/updater.py', root / 'updater.py')
     # Python 3 with Tk 8.6 (the build machine's, which draws text through fontconfig) and 7-Zip travel inside: nothing
     # from the system but the graphics driver.
     bundle_python(root)
@@ -268,8 +273,13 @@ exec "$root/python/bin/python3" "$root/appimage.py" "$@"
     check_glibc(root)
     image_name, archive_name = release_names(version)
     artifact = output / image_name
-    subprocess.run([str(tool), '--runtime-file', str(runtime), '--no-appstream', str(root), str(artifact)],
-                   env=dict(os.environ, ARCH='x86_64', APPIMAGE_EXTRACT_AND_RUN='1'), check=True)
+    # Update information for AppImageUpdate and other AppImage tools; appimagetool also writes <AppImage>.zsync
+    # (it needs zsyncmake), which is released beside the AppImage. The game's own update offer uses updater.py.
+    subprocess.run([str(tool), '--runtime-file', str(runtime), '--no-appstream', '-u', UPDATE_INFO,
+                    str(root), str(artifact)],
+                   env=dict(os.environ, ARCH='x86_64', APPIMAGE_EXTRACT_AND_RUN='1'), check=True, cwd=output)
+    if not (output / (image_name + '.zsync')).is_file():
+        raise SystemExit(f'{image_name}.zsync was not made: install zsync (zsyncmake) on the build machine')
     # The Linux-x64 archive is the RecompLauncher asset: the AppImage and the manifest, nothing else.
     archive = output / archive_name
     with tempfile.TemporaryDirectory() as temp:
@@ -308,7 +318,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='hitz-linux-package-') as temp:
         root = Path(temp) / 'AppDir'
         root.mkdir(mode=0o755)
-        for name in ('installer.py', 'disc.py', 'side.png'):
+        for name in ('installer.py', 'disc.py', 'side.png', 'side_light.png'):
             shutil.copyfile(project / 'native/installer/linux-demo' / name, root / name)
         shutil.copyfile(project / 'linux/nhl_ui_tk.py', root / 'nhl_ui_tk.py')
         shutil.copyfile(project / 'native/installer/linux/production.py', root / 'production.py')

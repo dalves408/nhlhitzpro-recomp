@@ -54,6 +54,15 @@ def clean_env():
     return env
 
 
+def offer_updates(image):
+    """The game may offer updates (updater.py, shown in its own menu) only for an AppImage the user can replace:
+    not under RecompLauncher (it updates the game itself) and not a packaged copy in a read-only place."""
+    if (not image or launcher_data_folder() or os.environ.get('RECOMPLAUNCHER_MODE') or
+            os.environ.get('NHL_NO_UPDATE_CHECK') or not (ROOT / 'updater.py').is_file()):
+        return False
+    return os.access(image, os.W_OK) and os.access(image.parent, os.W_OK)
+
+
 class AppImageBackend(ProductionBackend):
     def __init__(self):
         super().__init__()
@@ -134,6 +143,8 @@ def main():
     parser.add_argument('--data-dir', type=Path, help='The game folder (holding game_files); default: the AppImage\'s folder')
     parser.add_argument('--textures', action='store_true', help='Also install hi-res textures in --prepare mode')
     args, extra = parser.parse_known_args()
+    no_update = '--no-update-check' in extra      # RecompLauncher's start arguments
+    extra = [a for a in extra if a != '--no-update-check']
     if (args.game or args.textures) and not args.prepare:
         parser.error('--game and --textures require --prepare')
     if extra and not args.play:
@@ -171,6 +182,10 @@ def main():
                 ensure_settings(destination, data)
                 os.environ['XDG_DATA_HOME'] = str(data_home())
                 os.environ['HITZ_GAME_ROOT'] = str(destination)
+                if not no_update and offer_updates(image):
+                    os.environ['HITZ_UPDATE_IMAGE'] = str(image)
+                    os.environ['HITZ_UPDATE_PY'] = str(ROOT / 'python/bin/python3')
+                    os.environ['HITZ_UPDATE_SCRIPT'] = str(ROOT / 'updater.py')
                 script = ROOT / 'player/play.sh'
                 os.execv(str(script), [str(script), *extra])
         if args.play:

@@ -36,11 +36,14 @@ Compression=lzma2/max
 SolidCompression=yes
 ; Keep compression resource use bounded while other work runs on the host.
 LZMANumBlockThreads=1
-; The game's menus' look: dark pages over the navy and chrome backdrop, the side picture on the first and last
-; pages, the icon at the top right, and the menus' font. The pictures: scripts/make_wizard_art.py.
-WizardStyle=modern dark polar hidebevels
-WizardBackImageFile=wizard_back.png
-WizardImageFile=wizard_image.png
+; The game's menus' look: light pages over a pale ice and chrome backdrop, or dark pages over the navy one when
+; Windows is in dark mode ("dynamic"); the side picture on the first and last pages, the icon at the top right, and
+; the menus' font. The pictures: scripts/make_wizard_art.py.
+WizardStyle=modern dynamic polar hidebevels
+WizardBackImageFile=wizard_back_light.png
+WizardBackImageFileDynamicDark=wizard_back.png
+WizardImageFile=wizard_image_light.png
+WizardImageFileDynamicDark=wizard_image.png
 WizardSmallImageFile=wizard_small_55.png,wizard_small_64.png,wizard_small_80.png,wizard_small_96.png,wizard_small_128.png
 DefaultDialogFontName=Bahnschrift
 
