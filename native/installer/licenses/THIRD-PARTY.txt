@@ -1,0 +1,19 @@
+NHL Hitz Pro for PC - third-party software
+==========================================
+
+The game and its tools include the following software. Their license texts are in this folder.
+
+- xboxrecomp (the recompilation toolkit and runtime), sp00nz and contributors: MIT
+  (xboxrecomp-LICENSE.txt). Some runtime parts come from xemu and are LGPL-2.1-or-later;
+  xboxrecomp-NOTICE.txt lists them and LGPL-2.1.txt is that license.
+  Source: https://github.com/sp00nznet/xboxrecomp
+- SDL3 (SDL3.dll), Sam Lantinga and contributors: zlib license (SDL3-LICENSE.txt).
+  Source: https://github.com/libsdl-org/SDL
+- SMAA (the anti-aliasing shader and its lookup tables, built into the game), Jorge Jimenez,
+  Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez: MIT (SMAA-LICENSE.txt).
+  Source: https://github.com/iryoku/smaa
+- xxHash (texture hashing, built into the game), Yann Collet: BSD 2-Clause (xxHash-LICENSE.txt).
+  Source: https://github.com/Cyan4973/xxHash
+
+The source code of this project: https://github.com/dalves408/nhlhitzpro-recomp
+NHL Hitz Pro is (c) Midway. None of its content is included.

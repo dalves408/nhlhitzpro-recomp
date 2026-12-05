@@ -22,6 +22,17 @@ from pathlib import Path
 # The Europe dump (disc 26938, CRC-32 eb3dea0c) is not listed: its default.xbe is unsupported.
 DUMPS = [{'name': 'NHL Hitz Pro (USA)', 'size': 7825162240, 'crc32': '5133da30'}]
 
+# Third-party licenses in the Windows ZIP (repository path, name in LICENSES/); Setup installs the same files.
+LICENSE_FILES = [
+    ('native/installer/licenses/THIRD-PARTY.txt', 'THIRD-PARTY.txt'),
+    ('native/installer/licenses/xxHash-LICENSE.txt', 'xxHash-LICENSE.txt'),
+    ('native/third_party/SDL3-3.4.20/LICENSE.txt', 'SDL3-LICENSE.txt'),
+    ('native/third_party/smaa/LICENSE.txt', 'SMAA-LICENSE.txt'),
+    ('tools/xboxrecomp/LICENSE', 'xboxrecomp-LICENSE.txt'),
+    ('tools/xboxrecomp/NOTICE', 'xboxrecomp-NOTICE.txt'),
+    ('tools/xboxrecomp/LICENSES/LGPL-2.1.txt', 'LGPL-2.1.txt'),
+]
+
 DATA_WIN = '{install}/data'  # <install folder>\data: portable, nothing in %LOCALAPPDATA%
 
 
@@ -180,6 +191,8 @@ def main():
         keys = here / 'native' / 'installer' / 'shader_keys.txt'
         if keys.is_file():
             package.write(keys, 'shader_keys.txt')
+        for source, name in LICENSE_FILES:   # the same LICENSES folder as Setup's (native/installer/nhl_hitz_pro.iss)
+            package.write(here / source, 'LICENSES/' + name)
         package.writestr('recomplauncher.json', text)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n')
