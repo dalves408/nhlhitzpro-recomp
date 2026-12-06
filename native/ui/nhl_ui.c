@@ -421,7 +421,11 @@ static void row(NuiCanvas *c, NuiHits *hits, int id, float x0, float y, float x1
         rect(c, x0 + 40, y + 2, x1 - 12, y + h - 2, P->row, P->row_a);
     lw = text(c, x0 + 48, mid, r->label, 17, col, NUI_SEMI, 1.14f, AL, 1,
               (r->value ? bx0 : x1) - x0 - 60);
-    if (r->note && x0 + 48 + lw + 16 < bx0 - 20) {
+    if (r->note && !r->value) {
+        /* a line that only shows something (the ONLINE tab's address and status): the whole row, in text colour */
+        float nx = x0 + 48 + lw + 24 > x0 + 230 ? x0 + 48 + lw + 24 : x0 + 230;
+        text(c, nx, mid + 1, r->note, 14.5f, TEXT, NUI_SEMI, 1, AL, 0, x1 - nx - 20);
+    } else if (r->note && x0 + 48 + lw + 16 < bx0 - 20) {
         float nx = x0 + 150 > x0 + 48 + lw + 16 ? x0 + 150 : x0 + 48 + lw + 16;
         text(c, nx, mid + 1, r->note, 12.5f, sel ? 0xCCDCEA : DIM, NUI_REG, 1, AL, 0, bx0 - nx - 8);
     }
@@ -637,7 +641,8 @@ void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
         int first = s->page == NUI_PAGE_CONTROLS ? NUI_KEYS : s->nrows;
         if (s->page == NUI_PAGE_VIDEO)
             for (i = 0; i < s->nbuttons; i++)
-                button(c, hits, i, 300.f + i * 190, 510, 470.f + i * 190, 546, s->buttons[i], 0,
+                button(c, hits, i, 480.f - (s->nbuttons * 190 - 20) / 2.f + i * 190, 510,   /* centred: 2 or 3 */
+                       650.f - (s->nbuttons * 190 - 20) / 2.f + i * 190, 546, s->buttons[i], 0,
                        s->sel == first + i);
     } else {
         int first = s->page == NUI_PAGE_CONTROLS ? NUI_KEYS : s->page == NUI_PAGE_NOPACK ? 1 : s->nrows;

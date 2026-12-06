@@ -28,6 +28,7 @@
 #endif
 #include <stddef.h>   /* ptrdiff_t */
 #include <stdlib.h>   /* getenv */
+#include <string.h>   /* memcpy */
 
 /* ── ICALL trace ring buffer ───────────────────────────────── */
 
@@ -222,8 +223,303 @@ static void nhl_coalesce_2A4C0(void)
 extern recomp_func_t recomp_lookup_kernel(uint32_t xbox_va);
 extern int nhl_xpp_wait_hook_for(uint32_t xbox_va);
 extern void nhl_xpp_wait_hook(void);
+/* ── Determinism test (netplay groundwork) ─────────────────────
+ *
+ * NHL_DET_LOG=<file>: sub_00034000 is the game's pad update (it calls XAPI
+ * XInputGetState, sub_002F7831) and is reached only through an indirect call,
+ * so wrapping it here counts game input frames. After each call the hash of
+ * the game's .data section (globals + bss) is appended to the file as
+ * "<frame> <hash>". NHL_DET_DUMP=<frame> also writes .data at that frame to
+ * <file>.<frame>.bin, to find which bytes differ between two runs.
+ * Lockstep netplay needs two runs given the same inputs to stay identical. */
+extern void sub_00034000(void);
+extern volatile int32_t nhl_vt_frame;   /* kernel_hal.c */
+extern int nhl_vt_enabled(void);
+extern void nhl_vt_set_thread(void);
+extern int nhl_vt_active(void);
+extern void nhl_vt_sync(void);
+extern int nhl_apu_lockstep_frame(void);   /* overrides/apu_core.c */
+extern int nhl_ls_drain_dpcs(void);         /* overrides/kernel_hal.c */
+extern void nhl_ls_frame_start(void);       /* overrides/kernel_hal.c */
+extern long nhl_apu_self_grants(void);      /* overrides/apu_core.c */
+extern long nhl_vt_reads_this_frame(void);  /* overrides/kernel_hal.c */
+extern long nhl_vt_src[4];
+extern volatile int32_t nhl_vbl_ev[4];
+extern volatile int32_t nhl_apu_ev[4];         /* overrides/apu_core.c */         /* overrides/kernel_bridge.c */
+extern int nhl_ls_gpu_settle(void);         /* overrides/xbox_memory_layout.c */                  /* overrides/kernel_hal.c: reads per source */
+extern volatile int32_t nhl_timer_fires;       /* overrides/kernel_bridge.c */
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+static unsigned long nhl_det_tid(void) { return GetCurrentThreadId(); }
+#else
+static unsigned long nhl_det_tid(void) { return 0; }
+#endif
+#define NHL_DATA_START 0x00357220u
+#define NHL_DATA_END   0x005A06B4u
+extern int netplay_on(void);                 /* src/netplay.c */
+extern void netplay_before_frame(uint32_t f);
+extern void netplay_after_frame(uint32_t f, uint64_t hash);
+extern int netplay_seed(uint32_t *seed);
+extern int netplay_pad(unsigned port, uint8_t *g, uint32_t *packet);
+static int nhl_det_state = -1;
+static FILE *nhl_det_file;
+static const char *nhl_det_path;
+static unsigned long nhl_det_frame;
+static unsigned long nhl_det_dumps[16];
+static int nhl_det_ndumps, nhl_det_seed_set, nhl_det_sync_on;
+static unsigned long nhl_det_sync_frame;
+static uint32_t nhl_det_seed;
+static int nhl_det_dump_wanted(unsigned long f)
+{
+    int i;
+    for (i = 0; i < nhl_det_ndumps; i++) if (nhl_det_dumps[i] == f) return 1;
+    return 0;
+}
+
+static uint64_t nhl_det_hash(const uint8_t *p, size_t n)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i;
+    for (i = 0; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+        h ^= h >> 29;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+/* NHL_DET_MASK=<file>: one byte per .data dword, nonzero = leave it out of the
+ * fourth log column (values known to differ for reasons other than game logic). */
+static uint8_t *nhl_det_mask;
+#include "netplay_mask.inc"   /* NHL_NETPLAY_MASK: the default when NHL_DET_MASK is not set */
+static uint64_t nhl_det_masked_hash(const uint8_t *p)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i, n = (NHL_DATA_END - NHL_DATA_START) / 4;
+    if (!nhl_det_mask) return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t w;
+        if (nhl_det_mask[i]) continue;
+        memcpy(&w, p + i * 4, 4);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    return h;
+}
+
+/* XInputGetState packet numbers: counted per call and restarted at the sync
+ * point, so both runs store the same numbers in the game's 60-frame pad ring
+ * (0x4DF640, 22 bytes per pad per frame). */
+static uint32_t nhl_det_packet;
+/* NHL_DET_WATCH=3FCE20,*58EA80+18 : guest dwords logged every frame; *A+O reads
+ * the pointer at A and adds O. */
+static struct { uint32_t addr, off; int deref; } nhl_det_watch[16];
+static int nhl_det_nwatch;
+
+static void nhl_det_34000(void)
+{
+    const uint8_t *data;
+    long vt_reads, src[4];
+    static long src_prev[4];
+    /* Lockstep, before frame 1: every fixed pad plugged in and configured first
+     * (overrides/ohci.c), then a quarter second for XAPI to take it in. The
+     * timer thread still runs USB work until frame 1; after that a pad still
+     * arriving would leave the pad update waiting forever (seen on Linux). */
+    if (nhl_det_frame == 0 && nhl_vt_enabled()) {
+        extern int nhl_usb_pads_settled(void);
+        extern void xbox_HostSleepNs(uint64_t ns);
+        int i, waited = 0;
+        for (i = 0; i < 1500 && !nhl_usb_pads_settled(); i++, waited++) xbox_HostSleepNs(10000000ull);
+        if (waited) xbox_HostSleepNs(250000000ull);
+        if (nhl_det_file) fprintf(nhl_det_file, "# waited %d ms for USB pads (%s)\n", waited * 10,
+                                  nhl_usb_pads_settled() ? "all in" : "TIMED OUT");
+    }
+    netplay_before_frame((uint32_t)nhl_det_frame + 1);   /* netplay.c: waits for this frame's inputs */
+    sub_00034000();
+    vt_reads = nhl_vt_reads_this_frame();   /* clock reads of the frame just ended, in virtual us */
+    { int k; for (k = 0; k < 4; k++) { src[k] = nhl_vt_src[k] - src_prev[k]; src_prev[k] = nhl_vt_src[k]; } }
+    data = (const uint8_t *)((uintptr_t)g_xbox_mem_offset + NHL_DATA_START);
+    nhl_det_frame++;
+    nhl_vt_set_thread();
+    /* Sync point (NHL_DET_SYNC=1, needs NHL_DET_SEED): the first frame the game
+     * draws from its RNG. Frames and the virtual clock restart there, the way
+     * two netplay machines would line up before play. */
+    if (nhl_det_sync_on && !nhl_det_sync_frame && nhl_det_frame > 1 &&
+        *(const uint32_t *)(data + (0x003ADD18u - NHL_DATA_START)) != nhl_det_seed) {
+        nhl_det_sync_frame = nhl_det_frame;
+        nhl_vt_sync();
+        if (nhl_det_file) fprintf(nhl_det_file, "# sync at frame %lu\n", nhl_det_frame);
+    }
+    nhl_vt_frame = (long)(nhl_det_frame - nhl_det_sync_frame);   /* kernel_hal.c virtual clock */
+    nhl_det_packet = (uint32_t)nhl_vt_frame + 1;   /* read by next frame's pad update */
+    if (nhl_det_frame == 1 && nhl_det_file) {
+        extern volatile int32_t nhl_pre_vblanks, nhl_pre_fallbacks;   /* overrides/kernel_hal.c, kernel_bridge.c */
+        fprintf(nhl_det_file, "# first frame on thread %lu, virtual clock %s, vblanks before it %ld (host fallbacks %ld)\n",
+                (unsigned long)nhl_det_tid(), !nhl_vt_enabled() ? "off" : nhl_vt_active() ? "on" : "ON ANOTHER THREAD",
+                (long)nhl_pre_vblanks, (long)nhl_pre_fallbacks);
+    }
+    if (nhl_det_file) {
+        fprintf(nhl_det_file, "%lu %016llx %08x %016llx\n", nhl_det_frame,
+                (unsigned long long)nhl_det_hash(data, NHL_DATA_END - NHL_DATA_START),
+                (unsigned)*(const uint32_t *)(data + (0x003ADD18u - NHL_DATA_START)),   /* RNG state */
+                (unsigned long long)nhl_det_masked_hash(data));
+        if (nhl_det_nwatch) {   /* NHL_DET_WATCH values, as extra lines */
+            int i;
+            fprintf(nhl_det_file, "w %ld %ld/%ld/%ld/%ld v%ld/%ld/%ld/%ld a%ld/%ld/%ld/%ld", vt_reads, src[0], src[1], src[2], src[3], (long)nhl_vbl_ev[0], (long)nhl_vbl_ev[1], (long)nhl_vbl_ev[2], (long)nhl_vbl_ev[3], (long)nhl_apu_ev[0], (long)nhl_apu_ev[1], (long)nhl_apu_ev[2], (long)nhl_apu_ev[3]);
+            for (i = 0; i < nhl_det_nwatch; i++) {
+                uint32_t a = nhl_det_watch[i].addr;
+                if (nhl_det_watch[i].deref) a = NHL_G32(a) + nhl_det_watch[i].off;
+                fprintf(nhl_det_file, " %08x", a ? (unsigned)NHL_G32(a) : 0u);
+            }
+            fprintf(nhl_det_file, "\n");
+        }
+        if (nhl_det_frame % 60 == 0) fflush(nhl_det_file);
+    }
+    if (netplay_on())
+        netplay_after_frame((uint32_t)nhl_det_frame, nhl_det_masked_hash(data));
+    if (nhl_det_frame == 1 && netplay_seed(&nhl_det_seed)) nhl_det_seed_set = 1;
+    if (nhl_det_frame == 1 && nhl_det_seed_set)   /* the game's RNG state (srand is sub_001CB6A0) */
+        *(volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + 0x003ADD18u) = nhl_det_seed;
+    if (nhl_det_sync_on ? (nhl_det_sync_frame && nhl_det_dump_wanted(nhl_det_frame - nhl_det_sync_frame))
+                        : nhl_det_dump_wanted(nhl_det_frame)) {
+        char name[1024];
+        FILE *f;
+        snprintf(name, sizeof name, "%s.%lu.bin", nhl_det_path, nhl_det_frame);
+        f = fopen(name, "wb");
+        if (f) { fwrite(data, 1, NHL_DATA_END - NHL_DATA_START, f); fclose(f); }
+        if (getenv("NHL_DET_DUMP_RAM")) {   /* all 64 MB of guest RAM, for the heap */
+            snprintf(name, sizeof name, "%s.%lu.ram", nhl_det_path, nhl_det_frame);
+            f = fopen(name, "wb");
+            if (f) { fwrite((const void *)(uintptr_t)g_xbox_mem_offset, 1, 64u << 20, f); fclose(f); }
+        }
+    }
+    /* The APU makes this frame's audio frames now, while the game waits
+     * (overrides/apu_core.c), so its writes land at the same point each run. */
+    {   /* NHL_DET_GPUSYNC=1: the GPU catches up before the boundary (xbox_memory_layout.c) */
+        static int gs = -1; static unsigned long gto;
+        if (gs < 0) gs = getenv("NHL_DET_GPUSYNC") && atoi(getenv("NHL_DET_GPUSYNC")) > 0;
+        if (gs && nhl_vt_enabled() && !nhl_ls_gpu_settle() && nhl_det_file && ++gto <= 20)
+            fprintf(nhl_det_file, "# gpu settle timeout at frame %lu\n", nhl_det_frame);
+    }
+    nhl_ls_frame_start();   /* kernel_hal.c: 60 Hz pacing and this frame's vblank */
+    if (nhl_vt_enabled() && !nhl_apu_lockstep_frame()) {
+        static int said;
+        if (nhl_det_file && said++ < 20)
+            fprintf(nhl_det_file, "# apu lockstep timeout at frame %lu\n", nhl_det_frame);
+    }
+    {   /* kernel_hal.c: what the APU's interrupt queued, now */
+        static unsigned long dpcs;
+        dpcs += (unsigned long)nhl_ls_drain_dpcs();
+        if (nhl_det_file && nhl_det_frame % 300 == 0)
+            fprintf(nhl_det_file, "# dpcs run at frame boundaries: %lu, apu self-grants %ld, timer fires %ld\n",
+                    dpcs, nhl_apu_self_grants(), (long)nhl_timer_fires);
+    }
+}
+
+/* XAPI XInputGetState(handle, state) -- sub_002F7831, renamed in its generated file
+ * by cmake/nhl_hooks.cmake so the game's direct call lands here. The state is a
+ * DWORD packet number followed by XINPUT_GAMEPAD. The packet number counts USB
+ * reports, which arrive in real time (about four a frame); under the determinism
+ * test it counts calls instead, so it no longer depends on the host's timing. */
+/* The game timer, sub_001D4910(uint64_t *out): rdtsc into *out, returns 1.
+ * With the virtual clock on, the game thread reads the frame's start time. */
+extern void nhl_orig_001D4910(void);
+extern int nhl_vt_active(void);
+extern uint64_t nhl_vt_frame_tsc(void);
+extern int nhl_vt_enabled(void);
+extern void nhl_vt_set_thread(void);
+void sub_001D4910(void)
+{
+    /* The game timer's first reader is the game's startup code: give that
+     * thread the virtual clock from there, not from the first pad update. */
+    if (nhl_vt_enabled()) nhl_vt_set_thread();
+    if (nhl_vt_active()) {
+        uint32_t out = NHL_G32(g_esp + 4);
+        uint64_t t = nhl_vt_frame_tsc();
+        NHL_G32(out) = (uint32_t)t;
+        NHL_G32(out + 4) = (uint32_t)(t >> 32);
+        g_eax = 1;
+        g_esp += 8;   /* ret 4 */
+        return;
+    }
+    nhl_orig_001D4910();
+}
+
+extern void nhl_xapi_XInputGetState(void);
+void sub_002F7831(void)
+{
+    uint32_t state = NHL_G32(g_esp + 8);
+    nhl_xapi_XInputGetState();
+    /* Netplay: the game's pad ring is 0x4DF640 + (ring slot * 4 + port) * 22, so
+     * the state address says which port this is; return the agreed input. */
+    if (state && g_eax == 0 && state >= 0x4DF640u && state < 0x4DF640u + 60u * 4u * 22u) {
+        uint8_t g[18];
+        uint32_t pk;
+        if (netplay_pad(((state - 0x4DF640u) / 22u) & 3u, g, &pk)) {
+            NHL_G32(state) = pk;
+            memcpy((void *)((uintptr_t)g_xbox_mem_offset + state + 4), g, 18);
+            return;
+        }
+    }
+    if (nhl_det_state > 0 && state && g_eax == 0) {
+        NHL_G32(state) = nhl_det_packet;
+    }
+}
+
+static int nhl_det_enabled(void)
+{
+    if (nhl_det_state < 0) {
+        const char *d = getenv("NHL_DET_DUMP");
+        nhl_det_path = getenv("NHL_DET_LOG");
+        nhl_det_state = nhl_det_path && *nhl_det_path;
+        if (nhl_det_state) nhl_det_file = fopen(nhl_det_path, "w");
+        if (netplay_on()) nhl_det_state = 1;   /* the frame boundary is netplay's too */
+        if (!nhl_det_path) nhl_det_path = "netplay-det";
+        while (d && *d && nhl_det_ndumps < 16) {      /* "300,3000,6000" */
+            char *end;
+            unsigned long v = strtoul(d, &end, 10);
+            if (end == d) break;
+            nhl_det_dumps[nhl_det_ndumps++] = v;
+            d = *end == ',' ? end + 1 : end;
+        }
+        d = getenv("NHL_DET_SEED");
+        if (d && *d) { nhl_det_seed = (uint32_t)strtoul(d, NULL, 16); nhl_det_seed_set = 1; }
+        nhl_det_sync_on = nhl_det_seed_set && getenv("NHL_DET_SYNC") != NULL;
+        d = getenv("NHL_DET_WATCH");
+        while (d && *d && nhl_det_nwatch < 16) {
+            char *e;
+            int deref = (*d == '*');
+            if (deref) d++;
+            nhl_det_watch[nhl_det_nwatch].deref = deref;
+            nhl_det_watch[nhl_det_nwatch].addr = (uint32_t)strtoul(d, &e, 16);
+            nhl_det_watch[nhl_det_nwatch].off = (*e == '+') ? (uint32_t)strtoul(e + 1, &e, 16) : 0;
+            nhl_det_nwatch++;
+            d = (*e == ',') ? e + 1 : NULL;
+        }
+        d = getenv("NHL_DET_MASK");
+        if (d && *d) {
+            FILE *mf = fopen(d, "rb");
+            size_t n = (NHL_DATA_END - NHL_DATA_START) / 4;
+            nhl_det_mask = (uint8_t *)calloc(n, 1);
+            if (mf && nhl_det_mask && fread(nhl_det_mask, 1, n, mf) != n) { free(nhl_det_mask); nhl_det_mask = NULL; }
+            if (mf) fclose(mf);
+        } else if (netplay_on()) {   /* the built-in mask (netplay_mask.inc), so the sync check means something */
+            size_t n = (NHL_DATA_END - NHL_DATA_START) / 4, k;
+            nhl_det_mask = (uint8_t *)calloc(n, 1);
+            for (k = 0; nhl_det_mask && k < sizeof NHL_NETPLAY_MASK / sizeof NHL_NETPLAY_MASK[0]; k++) {
+                uint32_t a;
+                for (a = NHL_NETPLAY_MASK[k][0]; a < NHL_NETPLAY_MASK[k][1]; a += 4)
+                    if (a >= NHL_DATA_START && a < NHL_DATA_END) nhl_det_mask[(a - NHL_DATA_START) / 4] = 1;
+            }
+        }
+    }
+    return nhl_det_state;
+}
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
+    if (xbox_va == 0x00034000u && nhl_det_enabled()) return nhl_det_34000;
     if (xbox_va >= 0xFE000000u && nhl_xpp_wait_hook_for(xbox_va)) return nhl_xpp_wait_hook;
     if (xbox_va == 0x0002A4C0u || xbox_va == 0x00028A70u) {
         if (nhl_coalesce_state < 0) { const char *e = getenv("RECOMP_COALESCE_LOAD"); nhl_coalesce_state = !(e && *e == '0'); }

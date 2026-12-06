@@ -7,4 +7,6 @@
 #include "apu_xaudio2.h"
 #undef XA2_BACKEND_NAME
 #define XA2_BACKEND_NAME "SDL3"
-#include HITZ_TOOLKIT_APU_CORE
+/* Netplay lockstep: the project copy of apu_core.c (overrides/apu_core.c), as on Windows. */
+#include "../nhl_atomic64.h"
+#include "../apu_core.c"

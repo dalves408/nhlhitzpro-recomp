@@ -23,6 +23,7 @@
 
 #include <png.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <limits.h>
 
 /* Installer places Pro icon.png next to play.sh; also try beside the ELF. */
@@ -751,15 +752,18 @@ static void flip(void)
             ts.tv_sec=(time_t)(next_present_ns/1000000000ull);ts.tv_nsec=(long)(next_present_ns%1000000000ull);
             {uint64_t s0=prof_on>0?prof_now():0;clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&ts,NULL);if(prof_on>0)prof_sleep_ns+=prof_now()-s0;}
         }
+        if(ov_mode&&!ov_paused){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);if(ov_mode==2&&ov_page==2&&om_tick())ov_dirty=1;ov_draw(w,h);}   /* online: the menu over the running game */
         {uint64_t s0=prof_on>0?prof_now():0;SDL_GL_SwapWindow(window);if(prof_on>0)prof_swap_ns+=prof_now()-s0;}
         {static long at=-2;static int am;static char ob[512];if(at==-2){const char *o=getenv("RECOMP_OVERLAY_AT");at=-1;if(o){snprintf(ob,sizeof ob,"%s",o);char *sc=strchr(ob,';');if(sc)*sc=0;at=atol(ob);am=strstr(ob,"settings")?2:1;}}
          if(at>=0&&flips>=(uint64_t)at){at=-1;fprintf(stderr,"[GL-OVERLAY] hook %s\n",ob);ov_open(am);const char *o=ob;if(am==2&&strstr(o,"hires")){ov_sel=IT_HIRES;set_put(IT_HIRES,!s_hires);}
+             if(am==2&&strstr(o,"online")){ov_page=2;om_open();ov_sel=0;om_set_sel(0);ov_dirty=1;}   /* "...settings,online[,start]": the ONLINE tab, and START / LEAVE ONLINE (below) */
              if(am==2&&strstr(o,"scale")){ov_sel=IT_RES;set_put(IT_RES,s_scale_cfg>=2?0:1);}
              {int cl=am==2&&strstr(o,"close"),ye=strstr(o,"yes")!=NULL,la=strstr(o,"later")!=NULL;
               {const char *all=getenv("RECOMP_OVERLAY_AT"),*nx=all?strchr(all,';'):NULL;if(nx){char t[512];snprintf(t,sizeof t,"%s",nx+1);setenv("RECOMP_OVERLAY_AT",t,1);at=-2;}else unsetenv("RECOMP_OVERLAY_AT");}   /* "a;b;c": next step */
-              if(cl){ov_settings_close();if(ye){ov_qsel=1;ov_action(OV_OK);}else if(la)ov_action(OV_BACK);}}}}   /* test hook (item 24/25) */   /* "...settings,hires": also toggle Hi-res (writes settings.ini) */   /* test hook: open an overlay at a flip */
-        if(!ov_mode)upd_open_poll();   /* the update menu, once, when the background check found a newer version */
-        if(ov_mode)ov_pause(r);
+              if(cl){ov_settings_close();if(ye){ov_qsel=1;ov_action(OV_OK);}else if(la)ov_action(OV_BACK);}
+              if(am==2&&strstr(o,"online")&&strstr(o,"start")){ov_online_after(om_start());}}}}   /* after the next step is handed on: the restart keeps it */   /* test hook (item 24/25) */   /* "...settings,hires": also toggle Hi-res (writes settings.ini) */   /* test hook: open an overlay at a flip */
+        if(!ov_mode&&!netplay_on())upd_open_poll();   /* the update menu, once, when the background check found a newer version */
+        if(ov_mode&&ov_paused)ov_pause(r);
     }
     hitz_gl_pack_pump(flips);
     {   /* RECOMP_AB=<file> (testing): g_hitz_ab = 1 while that file exists, checked every 30 flips, so two

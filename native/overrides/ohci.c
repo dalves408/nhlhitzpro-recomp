@@ -446,6 +446,19 @@ extern DWORD WINAPI XInputGetState(DWORD user, void *state);
 extern int hitz_PadConnected(DWORD port);
 #endif
 
+/* Lockstep (recomp_manual.c): 1 once every fixed pad (RECOMP_USB_PADS) has arrived and
+ * been configured. They arrive one at a time on the host's clock, so without waiting for
+ * this a pad could still be arriving after frame 1, and its USB work would then only run
+ * at frame boundaries while the game's pad update waits for it. Always 1 in hot-plug mode. */
+int nhl_usb_pads_settled(void)
+{
+    int p;
+    if (s_hotplug) return 1;
+    for (p = 0; p < s_npads && p < USB_GAMEPAD_MAX; p++)
+        if (!((s_pad_mask >> p) & 1u) || !usb_gamepad_configured(p)) return 0;
+    return 1;
+}
+
 /* Which pad an endpoint descriptor talks to: by its function address, and
  * address 0 -- the default address a device answers before SET_ADDRESS --
  * is the plugged pad that has not been given one yet. Pads are plugged one

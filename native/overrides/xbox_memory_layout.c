@@ -20,6 +20,9 @@
 #define _GNU_SOURCE   /* glibc declares dladdr/Dl_info (RECOMP_WATCH) only under it */
 #endif
 extern unsigned int xbox_tick_ms(void);   /* kernel_hal.c override: GetTickCount() minus paused time */
+extern int nhl_vt_enabled(void);       /* kernel_hal.c: NHL_DET_VTIME netplay test clock */
+extern unsigned int nhl_vt_ms_peek(void);
+extern volatile int nhl_ls_started;   /* kernel_hal.c */
 #include "xbox_memory_layout.h"
 #include "kernel.h"
 #include "guest_vmem.h"
@@ -417,6 +420,7 @@ static size_t xbox_TiledApertureSize(void)
 }
 
 static HANDLE g_nv2a_ack_thread = NULL;
+static volatile LONG nhl_ack_passes;   /* PROJECT OVERRIDE (NHL Hitz Pro): whole ack passes */
 static volatile LONG g_nv2a_ack_stop = 0;
 
 /*
@@ -1643,12 +1647,40 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * up XNet. A live clock is also just the truth -- KeTickCount ticks on
          * hardware whether or not anyone is asleep. GetTickCount() shares the
          * millisecond unit, so the rate matches. */
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = xbox_tick_ms();
+        /* Netplay lockstep: once the game's frames run, the frame boundary
+         * writes it (kernel_hal.c nhl_ls_frame_start), at the same point of
+         * every frame; this thread runs whenever the host lets it. */
+        if (!nhl_ls_started)
+            *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                   + g_memory_offset) = nhl_vt_enabled() ? nhl_vt_ms_peek() : xbox_tick_ms();
 
+        InterlockedIncrement(&nhl_ack_passes);
         Sleep(0);  /* yield; the waiter is spinning on another core */
     }
     return 0;
+}
+
+/* PROJECT OVERRIDE (NHL Hitz Pro), netplay lockstep test: at the frame
+ * boundary, wait until the GPU has consumed everything submitted (GET == PUT)
+ * and two whole ack passes ran after that, so fences, flips and counters are
+ * where they will be, whatever the host's timing. Returns 0 on a timeout. */
+int nhl_ls_gpu_settle(void)
+{
+    volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
+    DWORD t0 = GetTickCount();
+    if (!regs || !g_nv2a_ack_thread) return 1;
+    for (;;) {
+        uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+        if (*(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET) == put) {
+            LONG p0 = nhl_ack_passes;
+            while (nhl_ack_passes < p0 + 2 && GetTickCount() - t0 < 200) SwitchToThread();
+            if (*(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET) == put &&
+                *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT) == put)
+                return 1;
+        }
+        if (GetTickCount() - t0 >= 200) return 0;
+        SwitchToThread();
+    }
 }
 
 static void xbox_Nv2aAckStart(void)
@@ -3919,6 +3951,7 @@ static uint32_t heap_carve_free(uint32_t size, uint32_t alignment)
  * stack through MEM32() like any other Xbox pointer.
  */
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
+static void nhl_alloc_note(const char *kind, uint32_t size, uint32_t align, uint32_t r);
 
 #define XBOX_THREAD_STACK_SIZE  (512 * 1024)
 #define XBOX_MAX_THREAD_STACKS  8
@@ -3953,7 +3986,26 @@ uint32_t xbox_AllocThreadTib(void)
         return 0;                    /* image has no TLS; nothing to copy */
 
     total = g_tls_total;
-    tib = xbox_HeapAlloc(tib_size + total + g_tls_thread_size, 16);
+    {
+        /* PROJECT OVERRIDE (NHL Hitz Pro): host threads (timer, APU, USB,
+         * workers) ask for their TIBs whenever the host starts them, which
+         * raced the title's own start-up allocations on the same heap: a TIB
+         * landing between two of them moved the title's 8 MB heap up a page
+         * in some runs. All TIBs now come from one pool taken by the first
+         * call, so the title's allocations land at the same addresses in
+         * every run (netplay lockstep needs identical memory). */
+        enum { TIB_POOL = 16 };
+        static volatile LONG pool_lock, pool_next;
+        static uint32_t pool, pool_size;
+        uint32_t one = (tib_size + total + g_tls_thread_size + 15u) & ~15u;
+        LONG i;
+        while (InterlockedCompareExchange(&pool_lock, 1, 0)) SwitchToThread();
+        if (!pool) { pool = xbox_HeapAlloc(one * TIB_POOL, 16); pool_size = one; }
+        InterlockedExchange(&pool_lock, 0);
+        i = InterlockedIncrement(&pool_next) - 1;
+        tib = (pool && pool_size == one && i < TIB_POOL) ? pool + (uint32_t)i * one
+                                                        : xbox_HeapAlloc(tib_size + total + g_tls_thread_size, 16);
+    }
     if (!tib)
         return 0;
     block       = tib + tib_size;
@@ -4308,7 +4360,9 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
 
 uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
 {
-    return xbox_ContiguousAllocEx(size, alignment, 0, 0xFFFFFFFFu);
+    uint32_t r = xbox_ContiguousAllocEx(size, alignment, 0, 0xFFFFFFFFu);
+    nhl_alloc_note("contig", size, alignment, r);
+    return r;
 }
 
 /* A block the caller placed itself (MmAllocateContiguousMemoryEx with a range
@@ -4520,6 +4574,25 @@ const volatile uint8_t *xbox_PhysRamNameMap(void)
 
 static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment);
 
+/* PROJECT OVERRIDE (NHL Hitz Pro), netplay determinism test: NHL_DET_ALLOC_LOG=<file>
+ * lists every heap and contiguous allocation with its host thread, to find one
+ * that lands at a different address from run to run. */
+static void nhl_alloc_note(const char *kind, uint32_t size, uint32_t align, uint32_t r)
+{
+    static FILE *f;
+    static int state;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    if (state < 0) return;
+    AcquireSRWLockExclusive(&lk);
+    if (!state) {
+        const char *p = getenv("NHL_DET_ALLOC_LOG");
+        f = (p && *p) ? fopen(p, "w") : NULL;
+        state = f ? 1 : -1;
+    }
+    if (f) { fprintf(f, "%s %lu %u %u %08X\n", kind, (unsigned long)GetCurrentThreadId(), size, align, r); fflush(f); }
+    ReleaseSRWLockExclusive(&lk);
+}
+
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
 {
     uint32_t r;
@@ -4527,6 +4600,7 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     AcquireSRWLockExclusive(&g_heap_lock);
     r = heap_alloc_locked(size, alignment);
     ReleaseSRWLockExclusive(&g_heap_lock);
+    nhl_alloc_note("heap", size, alignment, r);
     return r;
 }
 

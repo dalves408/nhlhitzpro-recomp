@@ -31,6 +31,54 @@ extern int xbox_PosixMmioFault(void *, uintptr_t);
 static void default_env(const char *key, const char *value)
 { if (!getenv(key)) setenv(key, value, 0); }
 
+/* Laptops with two GPUs: Linux renders every program on the one that drives the screen (usually the slower,
+ * built-in one) unless asked. So, before SDL starts OpenGL, the game asks for the other one when there is one:
+ * Mesa drivers (amdgpu, radeon, nouveau, i915/xe) through DRI_PRIME=pci-<address>, NVIDIA's own driver through
+ * its render-offload switches. Nothing changes with one GPU, when the player already set these, or with
+ * NHL_GPU=integrated. */
+static void prefer_dedicated_gpu(void)
+{
+    char best[64]="",best_drv[64]="";
+    int ncard=0,best_intel=1;
+    const char *g=getenv("NHL_GPU");
+    if ((g&&!strcmp(g,"integrated"))||getenv("DRI_PRIME")||getenv("__NV_PRIME_RENDER_OFFLOAD")) return;
+    for (int i=0;i<16;i++) {
+        char p[128],dev[PATH_MAX],link[PATH_MAX],b[32]="";
+        int boot=0;
+        unsigned vendor=0;
+        FILE *f;
+        snprintf(p,sizeof p,"/sys/class/drm/card%d/device",i);
+        if (!realpath(p,dev)) continue;
+        ncard++;
+        snprintf(p,sizeof p,"/sys/class/drm/card%d/device/boot_vga",i);
+        if ((f=fopen(p,"r"))) { if (fgets(b,sizeof b,f)) boot=atoi(b); fclose(f); }
+        snprintf(p,sizeof p,"/sys/class/drm/card%d/device/vendor",i);
+        if ((f=fopen(p,"r"))) { if (fgets(b,sizeof b,f)) vendor=(unsigned)strtoul(b,NULL,16); fclose(f); }
+        if (boot) continue;                                   /* the one driving the screen: the default anyway */
+        snprintf(p,sizeof p,"/sys/class/drm/card%d/device/driver",i);
+        ssize_t n=readlink(p,link,sizeof link-1);
+        if (n<=0) continue;
+        link[n]=0;
+        const char *drv=strrchr(link,'/')?strrchr(link,'/')+1:link, *pci=strrchr(dev,'/')?strrchr(dev,'/')+1:dev;
+        if (!strcmp(drv,"simple-framebuffer")||!strcmp(drv,"vmwgfx")||!strcmp(drv,"virtio-pci")) continue;
+        if (best[0]&&!best_intel) continue;                  /* two candidates: not the Intel one */
+        snprintf(best,sizeof best,"%s",pci); snprintf(best_drv,sizeof best_drv,"%s",drv); best_intel=vendor==0x8086;
+    }
+    if (ncard<2||!best[0]) return;
+    if (!strcmp(best_drv,"nvidia")) {
+        setenv("__NV_PRIME_RENDER_OFFLOAD","1",1); setenv("__GLX_VENDOR_LIBRARY_NAME","nvidia",1);
+        setenv("__VK_LAYER_NV_optimus","NVIDIA_only",1);
+        fprintf(stderr,"[GPU] two GPUs: asking for the dedicated NVIDIA one (%s; NHL_GPU=integrated turns this off)\n",best);
+    } else {
+        char v[80]="pci-";
+        size_t k=4;
+        for (const char *c=best;*c&&k<sizeof v-1;c++) v[k++]=(*c==':'||*c=='.')?'_':*c;
+        v[k]=0;
+        setenv("DRI_PRIME",v,1);
+        fprintf(stderr,"[GPU] two GPUs: asking for the dedicated one, DRI_PRIME=%s (%s; NHL_GPU=integrated turns this off)\n",v,best_drv);
+    }
+}
+
 static void crash(int sig, siginfo_t *info, void *ctx)
 {
     if (xbox_PosixMmioFault(ctx,(uintptr_t)info->si_addr)) return;
@@ -110,6 +158,22 @@ int main(int argc, char **argv)
     default_env("RECOMP_AC97_READY","1"); default_env("RECOMP_USB","1");
     /* Controllers plug in and out while the game runs, controller N being player N, as on
      * Windows (src/main.c). Without it only pad 1 was ever plugged in. */
+    /* Netplay (src/netplay.c, NHL_NETPLAY): the lockstep clock, and ports 1 and 2 plugged in
+     * from the start on both PCs, fed by the network, as on Windows (src/main.c). */
+    if (getenv("NHL_NETPLAY") && *getenv("NHL_NETPLAY")) {
+        extern void netplay_init(void);
+        extern void netplay_shutdown(void);
+        setenv("NHL_DET_VTIME","1",1);
+        if (!getenv("RECOMP_USB_PADS")) { unsetenv("RECOMP_USB_HOTPLUG"); setenv("RECOMP_USB_PADS","2",1); }
+        netplay_init();
+        atexit(netplay_shutdown);
+        {   /* the guest plays on the host's saves, in a folder of its own (netplay.c) */
+            extern void netplay_save_dir(char *dir, size_t n);
+            netplay_save_dir(saves,sizeof(saves));
+            if (!make_dirs(saves)) { perror(saves); return 1; }
+        }
+    }
+    if (getenv("NHL_DET_VTIME") && atoi(getenv("NHL_DET_VTIME")) > 0) setenv("RECOMP_FLIP_PACING","0",1);
     if (!getenv("RECOMP_USB_PADS")) default_env("RECOMP_USB_HOTPLUG","1");
     default_env("RECOMP_TITLE_KEVENTS","1"); default_env("RECOMP_KEYBOARD","1");
     default_env("RECOMP_DISPATCH_GATE","1"); default_env("RECOMP_DISC_BUFFERED","1");
@@ -117,6 +181,12 @@ int main(int argc, char **argv)
     default_env("RECOMP_VBLANK","paced"); default_env("RECOMP_GFX_THREAD","0");
     default_env("RECOMP_D3D11_RC","1");
     default_env("RECOMP_GPU_FFP","1"); default_env("RECOMP_D3D11_GPUVS","1");
+    /* Renderer speed switches the AppImage launcher sets; here too, so the game is as fast when started
+     * any other way (E6440 Radeon match: ~43 fps without them, 60 with them, 2026-12-06). */
+    default_env("RECOMP_GL_VERTEX_UPLOAD","stream"); default_env("RECOMP_GL_VERTEX_INDEXED","1");
+    default_env("RECOMP_GL_TEXTURE_WATCH","1"); default_env("RECOMP_GL_TEXTURE_WATCH_CLEAR_EVERY","8");
+    default_env("RECOMP_GL_TEXTURE_WATCH_FAST","1"); default_env("RECOMP_GL_TEXTURE_INDEX","1");
+    default_env("RECOMP_PB_IDLE_WAIT_US","100");
     /* NVIDIA: the driver's own work runs on its worker thread, so the render thread (which also reads the
      * GPU commands) spends ~15-20% less per draw (Origin GTX 980M, 2026-12). Other drivers ignore it; =0 turns it off. */
     default_env("__GL_THREADED_OPTIMIZATIONS","1");
@@ -127,6 +197,7 @@ int main(int argc, char **argv)
     default_env("RECOMP_READ_LOG","0"); default_env("RECOMP_FB_PROBE","0");
     unsetenv("RECOMP_FB_WINDOW");
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS,"1");
+    prefer_dedicated_gpu();
     if (SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER)) {
         fprintf(stderr,"SDL_Init: %s\n",SDL_GetError()); free(bytes); return 1;
     }

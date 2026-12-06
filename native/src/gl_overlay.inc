@@ -7,13 +7,14 @@
  * An environment variable that is set still wins at start-up, as on Windows. */
 #include <sys/stat.h>
 #include <unistd.h>
+#include "online_menu.h"        /* the F1 menu's ONLINE tab, shared with Windows */
 #include "../ui/nhl_ui.h"           /* the menus' drawing, shared with Windows */
 #include "gl_ui_font.h"
 #include "../overrides/linux/nhl_keymap.h"
 #include "nhl_update.h"            /* the update menu (ov_mode 4): nhl_update_linux.c, as backend_d3d11.c */
 extern int xbox_InputSdlKeyToVk(int key);          /* keyboard_sdl.c */
 extern void nhl_keymap_reload(void);               /* keyboard.c override */
-static int ov_page,ov_col,ov_listen,ov_dirty;static unsigned char ov_keys[NHL_KEYMAP_COUNT][2];static char ov_msg[96];
+static int ov_page/* 0 VIDEO, 1 CONTROLS, 2 ONLINE */,ov_col,ov_listen,ov_dirty;static unsigned char ov_keys[NHL_KEYMAP_COUNT][2];static char ov_msg[96];
 extern volatile int nhl_input_block;
 extern void xbox_set_vblank_hz(unsigned hz);
 enum{IT_RES,IT_FS,IT_ASPECT,IT_STRETCH,IT_VSYNC,IT_FPS,IT_AA,IT_ANISO,IT_HIRES,IT_CLOSE,IT_QUIT,SET_ITEMS};
@@ -100,9 +101,11 @@ static void ov_window_shape(void)
     SDL_SetWindowSize(window,w,h);fprintf(stderr,"[GL] window %dx%d (screen room %dx%d)\n",w,h,have?r.w:0,have?r.h:0);
 }
 /* Before init() reads its environment: settings.ini fills in what is not set. */
+static void ov_restart(void);
 static void ov_settings_load(void)
 {
     if(!getcwd(ov_cwd,sizeof ov_cwd))ov_cwd[0]=0;
+    om_init(ov_cfg_path,ov_restart);   /* [online]; starting or leaving an online game restarts through ov_restart */
     int present_env=getenv("RECOMP_PRESENT_HZ")!=NULL;
     env_default("RECOMP_RENDER_SCALE",cfg_get("resolution_scale",1));
     env_default("RECOMP_GL_FULLSCREEN",cfg_get("fullscreen",0)!=0);
@@ -297,13 +300,14 @@ static void ov_render(int pw,int ph,float sc)
     else if(ov_mode!=2)nui_quit(&c,ov_qsel,&ov_hits);
     else{
         NuiSettings u;static char val[IT_CLOSE][96];memset(&u,0,sizeof u);
-        u.f1=1;u.tabs[0]="VIDEO";u.tabs[1]="CONTROLS";u.ntabs=2;u.tab=ov_page;u.page=ov_page?NUI_PAGE_CONTROLS:NUI_PAGE_VIDEO;
+        u.f1=1;u.tabs[0]="VIDEO";u.tabs[1]="CONTROLS";u.tabs[2]="ONLINE";u.ntabs=3;u.tab=ov_page;u.page=ov_page==1?NUI_PAGE_CONTROLS:NUI_PAGE_VIDEO;
         u.sel=ov_sel;u.col=ov_col;u.listening=ov_listen;u.keys=(const unsigned char (*)[2])ov_keys;
         if(!ov_page){
             for(int i=0;i<IT_CLOSE;i++){snprintf(val[i],sizeof val[i],"%s",set_text(i));
                 u.rows[i].label=SET_LABEL[i];u.rows[i].value=val[i];u.rows[i].disabled=set_disabled(i);}
             u.nrows=IT_CLOSE;u.buttons[0]=SET_LABEL[IT_CLOSE];u.buttons[1]=ov_armed?"PRESS AGAIN":SET_LABEL[IT_QUIT];u.nbuttons=2;}
         u.help=ov_msg[0]?ov_msg:ov_page?"Enter picks a slot, Del clears  -  F1 or Esc closes":"F1 or Esc closes  -  saved at once";
+        if(ov_page==2)om_fill(&u);   /* rows, buttons, selection and help */
         nui_settings(&c,&u,&ov_hits);}
     ov_upload(ov_tex[1],pw,ph,buf);free(buf);
 }
@@ -329,8 +333,12 @@ static void ov_draw(int cw,int ch)
 }
 extern void xbox_time_pause_begin(void),xbox_time_pause_end(void),xa2_set_muted(int);
 /* item 27: as backend_d3d11.c quit_open/quit_close: the guest clocks stop and the sound is muted while an overlay is up */
-static void ov_open(int m){if(!ov_mode){xbox_time_pause_begin();xa2_set_muted(1);fprintf(stderr,"[GL-OVERLAY] pause\n");}ov_mode=m;ov_qsel=0;ov_armed=0;ov_listen=0;ov_col=0;ov_msg[0]=0;ov_dirty=1;if(m==2){ov_sel=0;ov_keys_load();}nhl_input_block=1;}
-static void ov_close(void){if(ov_mode){xa2_set_muted(0);xbox_time_pause_end();fprintf(stderr,"[GL-OVERLAY] resume\n");}ov_mode=0;ov_listen=0;nhl_input_block=0;next_present_ns=0;}
+extern int netplay_on(void);   /* netplay.c */
+/* Online (netplay) the game runs on under an overlay: the other player's game waits for this one's input every
+ * frame, so a pause would stop both (and end the session after 10 s). This player's pads read neutral meanwhile. */
+static int ov_paused;
+static void ov_open(int m){if(!ov_mode){ov_paused=!netplay_on();if(ov_paused){xbox_time_pause_begin();xa2_set_muted(1);}fprintf(stderr,"[GL-OVERLAY] %s\n",ov_paused?"pause":"open, game running (online)");}ov_mode=m;ov_qsel=0;ov_armed=0;ov_listen=0;ov_col=0;ov_msg[0]=0;ov_dirty=1;if(m==2){ov_sel=0;ov_keys_load();if(ov_page==2)om_open();}nhl_input_block=1;}
+static void ov_close(void){if(ov_mode){if(ov_paused){xa2_set_muted(0);xbox_time_pause_end();}ov_paused=0;fprintf(stderr,"[GL-OVERLAY] resume\n");}ov_mode=0;ov_listen=0;nhl_input_block=0;next_present_ns=0;}
 static void ov_quit(const char *why){fprintf(stderr,"[GL-OVERLAY] quit: %s\n",why);fflush(stderr);exit(0);}
 static void ov_restart(void)
 {   /* settings.ini is written on every change; shut down like exit() would, then exec ourselves */
@@ -341,8 +349,10 @@ static void ov_restart(void)
     char **av=calloc((size_t)argc+1,sizeof *av);{size_t i=0;for(int a=0;a<argc;a++){av[a]=buf+i;i+=strlen(buf+i)+1;}}
     fprintf(stderr,"[GL-OVERLAY] restart: relaunching %s\n",av[0]);fflush(stdout);fflush(stderr);
     hitz_gl_pack_shutdown();hitz_linux_performance_shutdown();
-    SDL_Quit();                                   /* closes audio device, GL context and window */
-    for(int fd=3;fd<1024;fd++)close(fd);
+    /* Not SDL_Quit: the audio thread is still running and crashed on the closed device. exec ends every other
+     * thread at once, and close-on-exec closes the window, audio and netplay sockets with it (the new game
+     * binds the same UDP port). */
+    for(int fd=3;fd<1024;fd++)fcntl(fd,F_SETFD,FD_CLOEXEC);
     if(ov_cwd[0]&&chdir(ov_cwd)){}
     for(int i=0;i<env_injected_n;i++)unsetenv(env_injected[i]);   /* child re-reads settings.ini */
     execv("/proc/self/exe",av);
@@ -380,6 +390,40 @@ static void upd_open_poll(void)
     if(ov_mode||upd_offered||nhl_update_state()!=NHL_UPD_OFFER)return;
     upd_offered=1;upd_sel=0;upd_drawn=NHL_UPD_OFFER;upd_step=0;upd_installing=0;ov_open(4);
 }
+static void ov_settings_close(void);
+#ifdef HITZ_SDL3
+#define HITZ_KEYMOD(e) ((e).key.mod)
+#define OV_KMOD_CTRL SDL_KMOD_CTRL
+#define OV_KMOD_SHIFT SDL_KMOD_SHIFT
+#else
+#define HITZ_KEYMOD(e) ((e).key.keysym.mod)
+#define OV_KMOD_CTRL KMOD_CTRL
+#define OV_KMOD_SHIFT KMOD_SHIFT
+#endif
+/* After an ONLINE tab key: close the menu, or go up to the tab row. */
+static void ov_online_after(int r)
+{
+    ov_dirty=1;
+    if(r==OM_CLOSE){ov_settings_close();return;}
+    if(om_sel()<0){ov_sel=-1;om_set_sel(0);}
+}
+/* ONLINE tab keys the generic actions do not have: typing, Backspace, Ctrl+V. 1 = taken. */
+static int ov_online_key(SDL_Keycode k,int mod)
+{
+    int ctrl=(mod&OV_KMOD_CTRL)!=0,shift=(mod&OV_KMOD_SHIFT)!=0;
+    if(k==SDLK_BACKSPACE){ov_online_after(om_action(OM_BACKSPACE));return 1;}
+    if(ctrl&&k==SDLK_v){char *t=SDL_GetClipboardText();if(t){om_paste(t);SDL_free(t);}ov_dirty=1;return 1;}
+    if(!om_editing()||ctrl)return 0;
+    int ch=0;
+    if(k>=SDLK_0&&k<=SDLK_9&&!shift)ch=(int)k;
+    else if(k>=SDLK_KP_1&&k<=SDLK_KP_9)ch='1'+(int)(k-SDLK_KP_1);else if(k==SDLK_KP_0)ch='0';
+    else if(k>=SDLK_a&&k<=SDLK_z)ch=(int)k;
+    else if(k==SDLK_PERIOD||k==SDLK_KP_PERIOD)ch='.';
+    else if(k==SDLK_MINUS||k==SDLK_KP_MINUS)ch='-';
+    else if(k==SDLK_SEMICOLON&&shift)ch=':';
+    if(ch){om_char(ch);ov_dirty=1;return 1;}
+    return 0;
+}
 static void ov_action(int a)
 {
     if(ov_mode==4){upd_action(a);return;}
@@ -402,9 +446,15 @@ static void ov_action(int a)
     }
     int n;ov_msg[0]=0;
     if(a==OV_BACK){ov_settings_close();return;}
-    if(a==OV_TAB){ov_page^=1;if(ov_sel>=0)ov_sel=0;ov_col=0;ov_armed=0;return;}
+    if(a==OV_TAB){ov_page=(ov_page+1)%3;if(ov_sel>=0)ov_sel=0;ov_col=0;ov_armed=0;if(ov_page==2){om_open();if(ov_sel<0)om_set_sel(-1);}return;}
     if(ov_sel<0){                                                  /* the tab row */
-        if(a==OV_LEFT)ov_page=0;else if(a==OV_RIGHT)ov_page=1;else if(a==OV_DOWN||a==OV_OK)ov_sel=0;
+        int was=ov_page;
+        if(a==OV_LEFT&&ov_page>0)ov_page--;else if(a==OV_RIGHT&&ov_page<2)ov_page++;else if(a==OV_DOWN||a==OV_OK){ov_sel=0;if(ov_page==2)om_set_sel(0);}
+        if(ov_page==2&&was!=2){om_open();om_set_sel(-1);}
+        return;}
+    if(ov_page==2){                                                /* ONLINE (online_menu.c) */
+        static const int map[]={[OV_UP]=OM_UP,[OV_DOWN]=OM_DOWN,[OV_LEFT]=OM_LEFT,[OV_RIGHT]=OM_RIGHT,[OV_OK]=OM_ENTER,[OV_CLEAR]=OM_CLEAR};
+        if(a==OV_UP||a==OV_DOWN||a==OV_LEFT||a==OV_RIGHT||a==OV_OK||a==OV_CLEAR)ov_online_after(om_action(map[a]));
         return;}
     if(ov_page){                                                   /* CONTROLS */
         if(a==OV_UP||a==OV_DOWN||a==OV_LEFT||a==OV_RIGHT)
@@ -455,6 +505,7 @@ static int ov_event(const SDL_Event *e)
         if(k==SDLK_ESCAPE){if(ov_mode==2)ov_settings_close();else if(ov_mode==4)ov_action(OV_BACK);else ov_close();return 1;}
         if(k==SDLK_F1&&ov_mode==4)return 1;
         if(k==SDLK_F1){if(ov_mode==2)ov_settings_close();else if(ov_mode==3)ov_close();else ov_open(2);return 1;}
+        if(ov_mode==2&&ov_page==2&&ov_sel>=0&&ov_online_key(k,(int)HITZ_KEYMOD(*e)))return 1;
         switch(k){case SDLK_UP:ov_action(OV_UP);break;case SDLK_DOWN:ov_action(OV_DOWN);break;case SDLK_LEFT:ov_action(OV_LEFT);break;
         case SDLK_RIGHT:ov_action(OV_RIGHT);break;case SDLK_TAB:ov_action(OV_TAB);break;case SDLK_RETURN:case SDLK_KP_ENTER:case SDLK_SPACE:ov_action(OV_OK);break;
         case SDLK_DELETE:ov_action(OV_CLEAR);break;case SDLK_y:ov_action(OV_YES);break;case SDLK_n:ov_action(OV_NO);break;}
@@ -472,6 +523,10 @@ static int ov_event(const SDL_Event *e)
      }}
     if(ov_mode==2&&ov_listen&&e->type==SDL_CONTROLLERBUTTONDOWN){      /* a key is wanted: B or Start cancels */
         if(HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_B||HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_START)ov_listen_key(0x1B);
+        return 0;}
+    if(ov_mode==2&&ov_page==2&&ov_sel>=0&&e->type==SDL_CONTROLLERBUTTONDOWN&&
+       (HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_A||HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_X)){   /* ONLINE: A adds a character, X deletes */
+        ov_online_after(om_action(HITZ_PADBUTTON(*e)==SDL_CONTROLLER_BUTTON_A?OM_PAD_A:OM_BACKSPACE));
         return 0;}
     if(ov_mode&&e->type==SDL_CONTROLLERBUTTONDOWN){
         switch(HITZ_PADBUTTON(*e)){case SDL_CONTROLLER_BUTTON_DPAD_UP:ov_action(OV_UP);break;case SDL_CONTROLLER_BUTTON_DPAD_DOWN:ov_action(OV_DOWN);break;
@@ -495,7 +550,7 @@ static void ov_pause(Target *r)
 {
     int shot=getenv("RECOMP_OVERLAY_SHOT")!=NULL;
     const char *hv=getenv("RECOMP_OVERLAY_HOLD_MS");Uint32 hold=hv?(Uint32)atoi(hv):0,t0=SDL_GetTicks();   /* test only: auto-close */
-    while(ov_mode){if(ov_mode==4){upd_tick();if(!ov_mode)break;}if(hold&&SDL_GetTicks()-t0>hold){ov_close();break;}int w,h;SDL_GL_GetDrawableSize(window,&w,&h);
+    while(ov_mode){if(ov_mode==4){upd_tick();if(!ov_mode)break;}if(ov_mode==2&&ov_page==2&&om_tick())ov_dirty=1;if(hold&&SDL_GetTicks()-t0>hold){ov_close();break;}int w,h;SDL_GL_GetDrawableSize(window,&w,&h);
         if(r)ov_blit_frame(r,w,h);else{glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
         ov_draw(w,h);SDL_GL_SwapWindow(window);SDL_Delay(8);events();
         if(shot&&ov_mode)SDL_Delay(1);}

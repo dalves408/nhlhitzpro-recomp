@@ -515,6 +515,7 @@ static void pad_live_poll(unsigned long t)
     fclose(f);
 }
 
+extern int nhl_usb_neutral_pads;   /* src/netplay.c */
 static void pad_script_apply(int pad, uint8_t *out)
 {
     static unsigned long t0;
@@ -638,7 +639,9 @@ static int usb_gamepad_report_real(int pad, uint8_t *out, int max)
     /* The synthetic press and the host pad drive pad n from host pad n. */
     if (pad != 0)
         synth = 0;
-    if (xbox_InputGetState((DWORD)pad, &state) != 0) {
+    /* Netplay (src/netplay.c): the game's input comes from the network at its
+     * pad read; the USB pads only have to be there, with nothing pressed. */
+    if (nhl_usb_neutral_pads || xbox_InputGetState((DWORD)pad, &state) != 0) {
         out[2] = synth;
         pad_script_apply(pad, out);
         return 20;

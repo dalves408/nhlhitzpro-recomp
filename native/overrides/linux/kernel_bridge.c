@@ -1912,6 +1912,22 @@ static void bridge_RtlInitializeCriticalSection(void)
 static void bridge_RtlEnterCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
+    {   /* NHL_DET_SPIN: who calls this millions of times (a guest spin loop) */
+        static int on = -1; static volatile LONG said; static _Thread_local unsigned long n;
+        if (on < 0) on = getenv("NHL_DET_SPIN") != NULL;
+        if (on && ++n % 20000000ul == 0 && InterlockedIncrement(&said) <= 6) {
+            int k;
+            fprintf(stderr, "[SPIN] thread %lu: %lu RtlEnterCriticalSection calls, cs %08X, esp %08X stack:",
+                    (unsigned long)GetCurrentThreadId(), n, cs_va, g_esp);
+            for (k = 0; k < 40; k++) fprintf(stderr, " %08X", *(volatile uint32_t *)XBOX_TO_NATIVE(g_esp + 4 * k));
+            fprintf(stderr, "\n");
+            fflush(stderr);
+        }
+    }
+    {   /* kernel_hal.c: lockstep, the game thread polling DirectSound between frames */
+        extern void nhl_ls_spin_note(void);
+        if (cs_va == 0x002DAA10u) nhl_ls_spin_note();
+    }
     xbox_RtlEnterCriticalSection(XBOX_TO_NATIVE(cs_va));
     g_eax = 0;
 }
@@ -1942,6 +1958,13 @@ static void bridge_KeQueryPerformanceFrequency(void)
 static void bridge_KeQuerySystemTime(void)
 {
     uint32_t time_ptr = STACK_ARG(0);
+    {   /* PROJECT OVERRIDE (NHL Hitz Pro), determinism test: who reads the date */
+        extern volatile LONG nhl_vt_frame; static int n; int k;
+        if (getenv("NHL_DET_VTIME") && n++ < 40)
+        {   fprintf(stderr, "[DET] KeQuerySystemTime frame %ld stack", (long)nhl_vt_frame);
+            for (k = 1; k < 24; k++) { uint32_t v = BRIDGE_MEM32(g_esp + k * 4); if (v >= 0x11000 && v < 0x300000) fprintf(stderr, " %08x", v); }
+            fprintf(stderr, "\n"); }
+    }
     static int trace = -1;
     static RECOMP_TLS uint32_t polls;
     if (trace < 0) trace = getenv("RECOMP_TIME_WAIT_LOG") != NULL;
@@ -2050,8 +2073,23 @@ static void bridge_KeSetEvent(void)
 }
 
 /* ── KeWaitForSingleObject (ordinal 159) ─────────────────── */
+/* PROJECT OVERRIDE (NHL Hitz Pro), lockstep test: the title's waits before its first frame. */
+extern volatile LONG nhl_ls_started;
+static void nhl_det_wait_note(const char *what)
+{
+    static int on = -1, n;
+    int k;
+    if (on < 0) on = getenv("NHL_DET_WAITLOG") != NULL;
+    if (!on || nhl_ls_started || n++ >= 200) return;
+    fprintf(stderr, "[DET] wait %s arg0 %08x arg1 %08x stack", what, BRIDGE_MEM32(g_esp), BRIDGE_MEM32(g_esp + 4));
+    for (k = 1; k < 24; k++) { uint32_t v = BRIDGE_MEM32(g_esp + k * 4); if (v >= 0x11000 && v < 0x300000) fprintf(stderr, " %08x", v); }
+    fprintf(stderr, "\n");
+}
+
 static void bridge_KeWaitForSingleObject(void)
 {
+    nhl_det_wait_note("KeWaitForSingleObject");
+    { extern void nhl_pre_wait(uint32_t); nhl_pre_wait(STACK_ARG(0)); }   /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep */
     uint32_t object = STACK_ARG(0);
     uint32_t wait_reason = STACK_ARG(1);
     uint32_t wait_mode = STACK_ARG(2);
@@ -2065,6 +2103,28 @@ static void bridge_KeWaitForSingleObject(void)
         int type;
         HANDLE ge = ke_guest_event_prepare(object, &type);
         if (ge) {
+            /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep before the first frame:
+             * an infinite wait in 20 ms slices, the game thread raising one
+             * more vblank after each slice that ends without the event (D3D
+             * waits on its vblank event), so how many it takes does not
+             * depend on the host's timing. */
+            extern int nhl_pre_wait_more(int);   /* kernel_hal.c */
+            /* Only events in the title's image (D3D's vblank event is one):
+             * an event on a stack is an I/O or device completion (USB
+             * enumeration, for one), which comes when the host's thread gets
+             * there, and vblanks raised while waiting for it would follow the
+             * host's timing. */
+            if (!timeout_ptr && object < 0x00600000u && nhl_pre_wait_more(0) >= 0) {
+                LARGE_INTEGER slice; int k;
+                slice.QuadPart = -200000;          /* 20 ms */
+                for (k = 0; ; k++) {
+                    ge = ke_guest_event_prepare(object, &type);
+                    g_eax = (uint32_t)xbox_KeWaitForSingleObject(ge, wait_reason, wait_mode,
+                                                                 (BOOLEAN)alertable, &slice);
+                    if (g_eax != 0x102u || k >= 500) break;   /* STATUS_TIMEOUT; 10 s at most */
+                    nhl_pre_wait_more(1);
+                }
+            } else
             g_eax = (uint32_t)xbox_KeWaitForSingleObject(
                 ge, wait_reason, wait_mode,
                 (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
@@ -2094,6 +2154,7 @@ static void bridge_KeWaitForSingleObject(void)
  */
 static void bridge_NtWaitForSingleObject(void)
 {
+    nhl_det_wait_note("NtWaitForSingleObject");
     HANDLE   handle      = bridge_resolve_handle(STACK_ARG(0));
     uint32_t alertable   = STACK_ARG(1);
     uint32_t timeout_ptr = STACK_ARG(2);
@@ -2149,6 +2210,7 @@ static HANDLE bridge_resolve_handle(uint32_t token);
 
 static void bridge_NtWaitForSingleObjectEx(void)
 {
+    nhl_det_wait_note("NtWaitForSingleObjectEx");
     HANDLE   handle      = bridge_resolve_handle(STACK_ARG(0));
     uint32_t wait_mode   = STACK_ARG(1);
     uint32_t alertable   = STACK_ARG(2);
@@ -2206,6 +2268,7 @@ static void bridge_NtWaitForSingleObjectEx(void)
  */
 static void bridge_NtWaitForMultipleObjectsEx(void)
 {
+    nhl_det_wait_note("NtWaitForMultipleObjectsEx");
     uint32_t count       = STACK_ARG(0);
     uint32_t handles_va  = STACK_ARG(1);
     uint32_t wait_type   = STACK_ARG(2);
@@ -2340,6 +2403,7 @@ static void bridge_NtUserIoApcDispatcher(void)
  * title into a hot spin. Halo's cache-partition setup retries this way. */
 static void bridge_KeDelayExecutionThread(void)
 {
+    nhl_det_wait_note("KeDelayExecutionThread");
     uint32_t wait_mode    = STACK_ARG(0);
     uint32_t alertable    = STACK_ARG(1);
     uint32_t interval_ptr = STACK_ARG(2);
@@ -2347,6 +2411,8 @@ static void bridge_KeDelayExecutionThread(void)
 
     if (bridge_run_io_apcs(alertable, wait_mode))
         return;
+    {   extern void nhl_pre_sleep(int64_t);   /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep */
+        if (interval_ptr) nhl_pre_sleep(*(const int64_t *)XBOX_TO_NATIVE(interval_ptr)); }
     g_eax = (uint32_t)xbox_KeDelayExecutionThread(
         (KPROCESSOR_MODE)wait_mode, (BOOLEAN)alertable,
         XBOX_TO_NATIVE(interval_ptr));
@@ -2875,6 +2941,8 @@ static long long kernel_clock_ms(void)
  * thread write the same words. */
 enum { VBL_ACK_FAST_MS = 2, VBL_ACK_LATE_MS = 1000, VBL_ACK_SLOW_STEP_MS = 16 };
 
+static SRWLOCK g_vbl_bits_lock = SRWLOCK_INIT;   /* PROJECT OVERRIDE (NHL Hitz Pro) */
+
 int xbox_VblankAckWait(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
                        volatile LONG *tick_busy, HANDLE rearm, long *late_ms)
 {
@@ -2883,12 +2951,22 @@ int xbox_VblankAckWait(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_int
     *late_ms = 0;
     for (;;) {
         DWORD step;
+        int acked = 0;
 
+        /* PROJECT OVERRIDE (NHL Hitz Pro): the test and the clear under the
+         * raise's lock. Unlocked, a raise landing between the two had its
+         * fresh bit taken for the previous vblank's ack, and the ISR never saw
+         * that vblank (D3D's count lost one, and lockstep runs drifted). */
+        AcquireSRWLockExclusive(&g_vbl_bits_lock);
         if (!*tick_busy && (*pcrtc_intr & NV2A_PCRTC_INTR_VBLANK)) {
             InterlockedAnd((volatile LONG *)pcrtc_intr,
                            (LONG)~NV2A_PCRTC_INTR_VBLANK);
             InterlockedAnd((volatile LONG *)pmc_intr,
                            (LONG)~NV2A_PMC_INTR_PCRTC);
+            acked = 1;
+        }
+        ReleaseSRWLockExclusive(&g_vbl_bits_lock);
+        if (acked) {
             if (now - start <= VBL_ACK_FAST_MS)
                 return XBOX_VBL_ACK_ON_TIME;
             *late_ms = (long)(now - start);
@@ -2911,6 +2989,9 @@ int xbox_VblankAckWait(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_int
 }
 
 static HANDLE g_vbl_ack_event;
+/* PROJECT OVERRIDE (NHL Hitz Pro), determinism test: never reset. 0 declined,
+ * 1 ack give-up (rearmed), 2 ack give-up (none), 3 ISR not callable. */
+volatile LONG nhl_vbl_ev[4];
 /* Vblanks whose ack never came: the bit was left for the next one. Acks
  * that came after the 2 ms yield, and the latest of them. Reported, and
  * reset, on the 600-vblank line. */
@@ -2948,12 +3029,14 @@ static DWORD WINAPI kernel_vblank_ack_thread(LPVOID unused)
                 InterlockedExchange(&g_vbl_ack_late_max, late_ms);
         } else if (r != XBOX_VBL_ACK_ON_TIME) {
             InterlockedIncrement(&g_vbl_ack_giveups);
+            InterlockedIncrement(r == XBOX_VBL_ACK_REARMED ? &nhl_vbl_ev[1] : &nhl_vbl_ev[2]);
         }
     }
     return 0;
 }
 
 static volatile LONG g_vbl_ack_owned;
+extern volatile LONG nhl_ls_started;   /* kernel_hal.c: netplay lockstep frames have started */
 
 /* The nv2a-ack thread's backstop. While the vblank-ack thread runs it owns
  * the two vblank bits, and nv2a-ack leaves them, unless no ack has come for
@@ -2964,7 +3047,7 @@ int xbox_VblankAckHeld(void)
 {
     if (!g_vbl_ack_owned)
         return 0;
-    if (g_vbl_tick_busy)
+    if (g_vbl_tick_busy || nhl_ls_started)   /* lockstep: never on the real clock */
         return 1;
     return (uint32_t)kernel_clock_ms() - (uint32_t)g_vbl_ack_seen_ms
            <= VBL_ACK_LATE_MS;
@@ -3127,7 +3210,9 @@ static void kernel_vblank_deliver(void)
     else
         InterlockedExchange(&g_vbl_tick_busy, 0);
     if (claimed == 0)
-        InterlockedIncrement(&g_vbl_declined);
+        InterlockedIncrement(&g_vbl_declined), InterlockedIncrement(&nhl_vbl_ev[0]);
+    if (claimed < 0)
+        InterlockedIncrement(&nhl_vbl_ev[3]);
     if (n++ < 3) {
         fprintf(stderr, "  [NV2A] vblank -> ISR %s\n",
                 claimed < 0 ? "not callable" :
@@ -3161,14 +3246,17 @@ int xbox_VblankRaiseBits(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_i
         InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
         return 0;
     }
+    AcquireSRWLockExclusive(&g_vbl_bits_lock);
     InterlockedExchange(tick_busy, 1);
     InterlockedOr((volatile LONG *)pcrtc_intr, (LONG)NV2A_PCRTC_INTR_VBLANK);
     InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
+    ReleaseSRWLockExclusive(&g_vbl_bits_lock);
     return 1;
 }
 
 /* Raise one vblank: the PCRTC and PMC bits, then the ISR, then the ack
  * watch. */
+static int s_ls_sync_raise;   /* PROJECT OVERRIDE (NHL Hitz Pro): set around the game thread's lockstep raises */
 static void kernel_vblank_raise(void)
 {
     if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
@@ -3204,6 +3292,15 @@ static void kernel_vblank_raise(void)
      * ISR has run PCRTC_INTR_0's bit is this vblank, not an ack. A later
      * tick while it is pending only advances the counter, as a latched
      * line coalesces. */
+    /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep: the game thread's own vblank
+     * (frame boundary, or before the first frame) waits for the gate and runs
+     * the ISR here; posted, it ran when the holder (the USB thread) let go. */
+    if (s_ls_sync_raise && xbox_DispatchGateOn()) {
+        xbox_DispatchGateEnter();
+        kernel_vblank_deliver();
+        xbox_DispatchGateLeave();
+        return;
+    }
     switch (xbox_IrqSafePointsOn() ? xbox_IrqPost(XBOX_IRQ_VBLANK)
                                    : XBOX_IRQ_UNGATED) {
     case XBOX_IRQ_GATED:
@@ -3258,12 +3355,49 @@ static volatile int s_vblank_movie;
 
 void xbox_vblank_movie(int on)
 {
+    {   extern volatile LONG nhl_vt_frame;   /* PROJECT OVERRIDE (NHL Hitz Pro), determinism test */
+        if (getenv("NHL_DET_VTIME")) fprintf(stderr, "[DET] movie %s at frame %ld\n", on ? "open" : "closed", (long)nhl_vt_frame); }
     if (on != s_vblank_movie) { s_vblank_movie = on; s_vblank_restart = 1; }
 }
 
 static uint64_t vblank_due(uint64_t t0_ns, uint64_t n)
 {
     return t0_ns + n * 1000000000ull / (s_vblank_movie ? 60u : s_vblank_hz);
+}
+
+/* PROJECT OVERRIDE (NHL Hitz Pro), netplay lockstep (NHL_DET_VTIME): once the
+ * game's frames have started, the vblank is the frame boundary's, one per game
+ * frame on the game thread (nhl_ls_vblank, from kernel_hal.c), not this
+ * schedule's. The game counts vblanks for its frame limiter and the intro
+ * movies are paced by them, so their number per frame must not depend on the
+ * host. */
+static volatile LONG s_ls_vblank;
+
+void nhl_ls_vblank(void)
+{
+    InterlockedExchange(&s_ls_vblank, 1);
+    if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
+        return;
+    kernel_vblank_count(kernel_clock_ms());
+    s_ls_sync_raise = 1;
+    kernel_vblank_raise();
+    s_ls_sync_raise = 0;
+}
+
+static volatile LONG s_pre_last_ms;          /* when the game thread last raised one before frame 1 */
+/* Netplay (src/netplay.c) waiting at frame 1 for the other PC: not a stuck boot, no fallback. */
+void nhl_pre_hold_fallback(void) { InterlockedExchange(&s_pre_last_ms, (LONG)(uint32_t)kernel_clock_ms()); }
+volatile LONG nhl_pre_fallbacks;
+void nhl_pre_vblank_raw(void)
+{
+    if (getenv("NHL_DET_WAITLOG")) fprintf(stderr, "[DET] game-thread vblank at %u ms\n", (unsigned)kernel_clock_ms());
+    InterlockedExchange(&s_pre_last_ms, (LONG)(uint32_t)kernel_clock_ms());
+    if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
+        return;
+    kernel_vblank_count(kernel_clock_ms());
+    s_ls_sync_raise = 1;
+    kernel_vblank_raise();
+    s_ls_sync_raise = 0;
 }
 
 static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
@@ -3273,8 +3407,28 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
     uint64_t due;
 
     *next_due_ns = 0;
-    if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
+    if (kernel_vblank_mode() != XBOX_VBLANK_PACED || s_ls_vblank)
         return 0;
+    {   /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep (NHL_DET_VTIME): before the
+         * first frame the game thread raises the vblanks (kernel_hal.c
+         * nhl_pre_sleep/nhl_pre_wait). This schedule only steps in when none
+         * came for 2 s (a load without a sleep can take over 250 ms), so a wait nobody foresaw cannot hang the boot;
+         * those are counted (nhl_pre_fallbacks) and break determinism. */
+        static int lockstep = -1;
+        if (lockstep < 0) lockstep = getenv("NHL_DET_VTIME") && atoi(getenv("NHL_DET_VTIME")) > 0;
+        if (lockstep) {
+            uint32_t now_ms = (uint32_t)kernel_clock_ms();
+            if (!s_pre_last_ms) InterlockedExchange(&s_pre_last_ms, (LONG)now_ms);
+            if (now_ms - (uint32_t)s_pre_last_ms < 2000u) { *next_due_ns = now_ns + 10000000ull; return 0; }
+            InterlockedIncrement(&nhl_pre_fallbacks);
+            if (getenv("NHL_DET_WAITLOG")) fprintf(stderr, "[DET] vblank fallback at %u ms\n", now_ms);
+            InterlockedExchange(&s_pre_last_ms, (LONG)now_ms);
+            kernel_vblank_count(kernel_clock_ms());
+            kernel_vblank_raise();
+            *next_due_ns = now_ns + 10000000ull;
+            return 1;
+        }
+    }
     if (!started) {
         const char *e = getenv("RECOMP_VBLANK_HZ");
         started = 1;
@@ -3674,6 +3828,7 @@ static long long kernel_timer_clock_ms(void)
 
 /* Fire every kernel timer due at now_ms. Returns how many fired;
  * *next_due_ms is the earliest still armed, -1 when none. */
+volatile LONG nhl_timer_fires;   /* netplay determinism test: guest kernel timers fired */
 static int kernel_fire_timers(long long now, long long *next_due_ms)
 {
     int i, fired = 0;
@@ -3701,6 +3856,7 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
         }
         LeaveCriticalSection(&g_timer_lock);
         fired++;
+        InterlockedIncrement(&nhl_timer_fires);
 
         /* Outside the lock: the routine can set or cancel timers. Like a
          * queued DPC it runs only while the one-CPU gate is free; with a
@@ -3754,7 +3910,11 @@ static void kernel_timer_loop_ns(void)
          * drains at a raise runs now rather than at the next edge. */
         xbox_HostTimerSleepNs(wait);
         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
-        busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
+        /* PROJECT OVERRIDE (NHL Hitz Pro), lockstep: once the frame boundary
+         * runs (nhl_ls_started), the game thread drains the queue there, so a
+         * DPC runs at the same point of every frame with the virtual clock. */
+        ran = 0;
+        busy = nhl_ls_started ? 0 : kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
         now_ms = kernel_timer_clock_ms();
         kernel_fire_timers(now_ms, &timer_due);
         if (g_dpc_head != g_dpc_tail)     /* a timer DPC queued on a busy gate */
@@ -5933,6 +6093,7 @@ static void bridge_KeAlertThread(void)
 
 static void bridge_KeWaitForMultipleObjects(void)
 {
+    nhl_det_wait_note("KeWaitForMultipleObjects");
     uint32_t count      = STACK_ARG(0);
     uint32_t objects_va = STACK_ARG(1);
     uint32_t wait_type  = STACK_ARG(2);

@@ -29,6 +29,7 @@
 #include <dbghelp.h>      /* types only (RECOMP_FLIPTIME_PROF); dbghelp.dll is loaded at run time */
 #include <d3d11.h>
 #include <dxgi.h>
+#include <dxgi1_6.h>
 #include <d3dcompiler.h>
 #include <wincodec.h>     /* texture replacement pack (WIC decodes the PNG/BMP files) */
 #include <ctype.h>
@@ -41,6 +42,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_pbx.h"        /* project: combiner state for batches that have it */
 #include "widescreen.h"
+#include "online_menu.h"   /* the F1 menu's ONLINE tab */
 
 /* Graphics thread (RECOMP_GFX_THREAD, on by default): the executor only records each draw, clear, flip and
  * blit; this back end's own thread replays them. s_async says so; while a recorded draw is replayed the
@@ -259,7 +261,7 @@ static int s_set_active, s_set_sel, s_set_armed;
 extern volatile int nhl_input_block;           /* usb_gamepad.c override: the game sees neutral pads */
 static int s_pad_valid, s_unblock_wait;   /* controller 1 driving the overlay / waiting for its buttons to be released */
 static DWORD s_unblock_t;
-static int s_page;             /* 0 VIDEO, 1 CONTROLS */
+static int s_page;             /* 0 VIDEO, 1 CONTROLS, 2 ONLINE (online_menu.c) */
 static int s_col, s_listen;    /* controls page: key slot, and whether it waits for a key */
 static unsigned char s_keys[NHL_KEYMAP_COUNT][2];
 static char s_set_msg[96];
@@ -481,6 +483,7 @@ static void settings_load(void)
         for (i = 0; i < 5; i++) s_cat_on[i] = cfg_get_s("textures", k[i], 1) != 0;
         pack_init();
     }
+    om_init(cfg_path, NULL);   /* [online]; NULL: online_menu.c restarts the game itself */
 }
 
 static const char *const SET_LABEL[SET_ITEMS] = {
@@ -613,10 +616,10 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
         NuiSettings u;
         memset(&u, 0, sizeof u);
         u.f1 = 1;
-        u.tabs[0] = "VIDEO"; u.tabs[1] = "CONTROLS";
-        u.ntabs = 2;
+        u.tabs[0] = "VIDEO"; u.tabs[1] = "CONTROLS"; u.tabs[2] = "ONLINE";
+        u.ntabs = 3;
         u.tab = s_page;
-        u.page = s_page ? NUI_PAGE_CONTROLS : NUI_PAGE_VIDEO;
+        u.page = s_page == 1 ? NUI_PAGE_CONTROLS : NUI_PAGE_VIDEO;
         u.sel = s_set_sel;
         u.col = s_col;
         u.listening = s_listen;
@@ -635,6 +638,7 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
         u.help = s_set_msg[0] ? s_set_msg
                : s_page ? "Enter picks a slot, Del clears  -  F1 or Esc closes"
                         : "F1 or Esc closes  -  saved at once";
+        if (s_page == 2) om_fill(&u);   /* rows, buttons, selection and help */
         nui_settings(&panel.c, &u, &s_q_hits);
     }
     GdiFlush();
@@ -691,8 +695,9 @@ static void set_change(int i, int dir)
 
 static void set_page(int page)
 {
-    s_page = page & 1;
+    s_page = (page + 3) % 3;
     if (s_set_sel >= 0) s_set_sel = 0;
+    if (s_page == 2) { om_open(); if (s_set_sel < 0) om_set_sel(-1); }
     s_col = 0; s_listen = 0; s_set_armed = 0; s_set_msg[0] = 0;
 }
 
@@ -724,6 +729,48 @@ static void listen_start(void)
     snprintf(s_set_msg, sizeof s_set_msg, "Press the new key  (Esc cancels)");
 }
 
+/* The ONLINE tab (online_menu.c): arrows, Enter, Backspace / Del, typing and Ctrl+V on the address and port. */
+static void online_after(int r)
+{
+    if (r == OM_CLOSE) { quit_close(); return; }
+    if (om_sel() < 0) { s_set_sel = -1; om_set_sel(0); }
+    set_draw();
+}
+
+static void online_paste(void)
+{
+    if (!OpenClipboard(g.hwnd)) return;
+    {
+        HANDLE h = GetClipboardData(CF_TEXT);
+        const char *t = h ? (const char *)GlobalLock(h) : NULL;
+        if (t) { char b[128]; snprintf(b, sizeof b, "%s", t); GlobalUnlock(h); om_paste(b); }
+    }
+    CloseClipboard();
+}
+
+static void online_key(WPARAM w, int repeat)
+{
+    int ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, ch = 0;
+    switch (w) {
+    case VK_UP: online_after(om_action(OM_UP)); return;
+    case VK_DOWN: online_after(om_action(OM_DOWN)); return;
+    case VK_LEFT: online_after(om_action(OM_LEFT)); return;
+    case VK_RIGHT: online_after(om_action(OM_RIGHT)); return;
+    case VK_RETURN: case VK_SPACE: if (!repeat) online_after(om_action(OM_ENTER)); return;
+    case VK_BACK: online_after(om_action(OM_BACKSPACE)); return;
+    case VK_DELETE: online_after(om_action(OM_CLEAR)); return;
+    }
+    if (ctrl && w == 'V') { if (!repeat) { online_paste(); set_draw(); } return; }
+    if (!om_editing() || ctrl) return;
+    if (w >= '0' && w <= '9' && !shift) ch = (int)w;
+    else if (w >= VK_NUMPAD0 && w <= VK_NUMPAD9) ch = '0' + (int)(w - VK_NUMPAD0);
+    else if (w >= 'A' && w <= 'Z') ch = (int)w + 32;
+    else if (w == VK_OEM_PERIOD || w == VK_DECIMAL) ch = '.';
+    else if (w == VK_OEM_MINUS || w == VK_SUBTRACT) ch = '-';
+    else if (w == VK_OEM_1 && shift) ch = ':';
+    if (ch) { om_char(ch); set_draw(); }
+}
+
 static int set_key(WPARAM w, LPARAM l, int down)
 {
     int repeat = (l & (1L << 30)) != 0;
@@ -732,10 +779,12 @@ static int set_key(WPARAM w, LPARAM l, int down)
     if (w == VK_TAB) { if (!repeat) set_page(s_page + 1); set_draw(); return 1; }
     s_set_msg[0] = 0;
     if (s_set_sel < 0) {                                     /* the tab row */
-        if (w == VK_LEFT) { set_page(0); }
-        else if (w == VK_RIGHT) { set_page(1); }
-        else if (w == VK_DOWN || w == VK_RETURN || w == VK_SPACE) s_set_sel = 0;
+        if (w == VK_LEFT) { if (s_page > 0) set_page(s_page - 1); }
+        else if (w == VK_RIGHT) { if (s_page < 2) set_page(s_page + 1); }
+        else if (w == VK_DOWN || w == VK_RETURN || w == VK_SPACE) { s_set_sel = 0; if (s_page == 2) om_set_sel(0); }
         set_draw();
+    } else if (s_page == 2) {                                /* ONLINE */
+        online_key(w, repeat);
     } else if (s_page) {                                     /* CONTROLS */
         if (w == VK_UP || w == VK_DOWN || w == VK_LEFT || w == VK_RIGHT)
             nui_key_move(&s_set_sel, &s_col, w == VK_LEFT ? -1 : w == VK_RIGHT ? 1 : 0,
@@ -775,6 +824,11 @@ static void overlay_click(int x, int y, int right)
         return;
     }
     s_set_msg[0] = 0;
+    if (s_page == 2 && h->kind != NUI_HIT_TAB) {             /* ONLINE */
+        s_set_sel = 0;
+        online_after(om_click(h->kind, h->id, right));
+        return;
+    }
     switch (h->kind) {
     case NUI_HIT_TAB: set_page(h->id); break;
     case NUI_HIT_ROW: if (!set_disabled(h->id)) s_set_sel = h->id; s_set_armed = 0; break;
@@ -796,11 +850,27 @@ static void overlay_click(int x, int y, int right)
     set_draw();
 }
 
+/* 1 when the player chose a GPU for this game in Windows' Settings > Display > Graphics (stored per exe). */
+static int user_gpu_choice(void)
+{
+    wchar_t exe[MAX_PATH], val[128];
+    DWORD n = sizeof val;
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences", exe, RRF_RT_REG_SZ, NULL, val, &n)
+        != ERROR_SUCCESS) return 0;
+    return wcsstr(val, L"GpuPreference=1;") || wcsstr(val, L"GpuPreference=2;");   /* 0 = let Windows decide */
+}
+
 static void quit_draw(void);
 static void quit_close(void);
 extern void xbox_time_pause_begin(void);   /* kernel_hal.c override */
 extern void xbox_time_pause_end(void);
 extern void xa2_set_muted(int muted);      /* apu_xaudio2.c override */
+extern int netplay_on(void);               /* netplay.c */
+/* 1 while an overlay holds the game. Online (netplay) the game runs on under the menu instead: the other
+ * player's game waits for this one's input every frame, so a pause here would stop both, and after 10 s the
+ * other game ends the session. This player's controllers read neutral meanwhile (nhl_input_block). */
+static int s_q_paused;
 
 static LRESULT CALLBACK quit_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -847,8 +917,11 @@ static void quit_open(void)
     xbox_InputKeysClear();            /* nothing the game saw as held stays held */
     nhl_input_block = 1; s_unblock_wait = 0; s_pad_valid = 0;     /* the game sees neutral pads while this is up */
     s_q_sel = 0; s_q_active = 1;
-    xbox_time_pause_begin();          /* the game's clocks stop; present() holds below */
-    xa2_set_muted(1);
+    s_q_paused = !netplay_on();
+    if (s_q_paused) {
+        xbox_time_pause_begin();      /* the game's clocks stop; present() holds below */
+        xa2_set_muted(1);
+    }
     s_ov_swap = ov_gpu_ready();
     {   static int said = -1;
         if (said != s_ov_swap) { said = s_ov_swap; logf_("overlay: %s\n", s_ov_swap ? "drawn into the game picture" : "layered window"); }
@@ -873,7 +946,8 @@ static void quit_close(void)
     fprintf(stderr, "[OVERLAY] close: active=%d set_active=%d hwnd=%p\n", s_q_active, s_set_active, (void *)s_q_hwnd);
 #endif
     if (s_q_active) {
-        xa2_set_muted(0); xbox_time_pause_end();
+        if (s_q_paused) { xa2_set_muted(0); xbox_time_pause_end(); }
+        s_q_paused = 0;
         s_unblock_wait = 1; s_unblock_t = GetTickCount();         /* neutral until the buttons are released */
     }
     s_q_active = 0;
@@ -929,6 +1003,7 @@ static void upd_tick(void)
 static void upd_open_poll(void)
 {
     if (s_q_active || s_build_active || s_upd_offered || nhl_update_state() != NHL_UPD_OFFER) return;
+    if (netplay_on()) return;                                     /* not in the middle of an online game */
     s_upd_offered = 1;
     s_upd_sel = 0; s_upd_drawn = NHL_UPD_OFFER; s_upd_step = 0; s_upd_installing = 0;
     s_upd_active = 1;
@@ -985,6 +1060,10 @@ static void pad_overlay_poll(void)
         s_pad_prev = b;
         return;
     }
+    if (s_set_active && s_page == 2 && s_set_sel >= 0) {          /* ONLINE: A adds a character, X deletes one */
+        if (press & 0x1000) { online_after(om_action(OM_PAD_A)); press &= (WORD)~0x1000; }
+        if (press & 0x4000) online_after(om_action(OM_BACKSPACE));
+    }
     if (press & 0x1000) quit_key(VK_RETURN, 0, 1);                /* A */
     if (press & 0x2000) quit_key(VK_ESCAPE, 0, 1);                /* B */
     else if (press & 0x0010) quit_key(VK_ESCAPE, 0, 1);           /* Start */
@@ -1018,6 +1097,7 @@ static void set_open(void)
 {
     s_set_active = 1; s_set_sel = 0; s_set_armed = 0;
     s_col = 0; s_listen = 0; s_set_msg[0] = 0;
+    if (s_page == 2) om_open();
     nui_keys_load(s_keys);
     quit_open();
 }
@@ -1048,6 +1128,7 @@ static void quit_tick(void)
     if (!s_q_active || !g.hwnd) return;
     if (s_upd_active) { upd_tick(); if (!s_q_active) return; }
     if (IsIconic(g.hwnd)) return;
+    if (s_set_active && s_page == 2 && om_tick()) set_draw();   /* the ONLINE tab's status line */
     if (s_q_hwnd && !s_ov_swap && !IsWindowVisible(s_q_hwnd)) {   /* hidden behind our back: show it again, on top, redrawn */
         ShowWindow(s_q_hwnd, SW_SHOWNOACTIVATE);
         SetWindowPos(s_q_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1249,6 +1330,23 @@ static int init_window_and_device(void)
                 IDXGIAdapter1_Release(ad);
             }
             IDXGIFactory1_Release(fac);
+        }
+        if (FAILED(hr) && !(ae && *ae) && !user_gpu_choice()) {
+            /* Laptops with two GPUs: the high-performance one. The NVIDIA / AMD exports (main.c) already ask
+             * their drivers; this also covers the rest (Intel Arc, Windows' own hybrid switching). A GPU picked
+             * for the game in Windows' Graphics settings wins (user_gpu_choice). */
+            IDXGIFactory6 *f6 = NULL;
+            if (SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory6, (void **)&f6))) {
+                if (SUCCEEDED(IDXGIFactory6_EnumAdapterByGpuPreference(f6, 0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                       &IID_IDXGIAdapter1, (void **)&ad))) {
+                    DXGI_ADAPTER_DESC1 d1;
+                    if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &d1)) && !(d1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+                        hr = D3D11CreateDevice((IDXGIAdapter *)ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, flags, want, 3,
+                                               D3D11_SDK_VERSION, &g.dev, &fl, &g.ctx);
+                    IDXGIAdapter1_Release(ad);
+                }
+                IDXGIFactory6_Release(f6);
+            }
         }
         if (FAILED(hr))
             hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, flags, want, 3,
@@ -4590,7 +4688,7 @@ static void be_flip(void)
         }
     }
 #endif
-    if (best && (aspect_on() || s_scale > 1 || s_stretch || s_smaa_on) && !s_asp_fail) {
+    if (best && (aspect_on() || s_scale > 1 || s_stretch || s_smaa_on || (s_q_active && s_ov_swap)) && !s_asp_fail) {   /* online the menu is drawn over live frames */
         s_asp_busy = 1;
         if (g.dump_prefix && g.dump_every && (g.flips % g.dump_every) == 0)
             dump_tex(best->tex, NULL, 0);                 /* the game image, as without the switch */
@@ -4711,7 +4809,8 @@ static void be_flip(void)
     pad_unblock_tick();
     pad_open_poll();
     upd_open_poll();
-    while (s_q_active) {
+    if (s_q_active && !s_q_paused) pad_overlay_poll();            /* online: the game runs on under the menu */
+    while (s_q_active && s_q_paused) {
         Sleep(8); pump_messages(); quit_tick(); pad_overlay_poll();
         /* Keep presenting the last image while paused. In borderless fullscreen Windows can scan the game's
          * buffer out directly (independent flip, "optimizations for windowed games"); the overlay window is

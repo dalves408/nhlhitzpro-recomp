@@ -230,10 +230,27 @@ static void release_init(void)
         }
         FreeEnvironmentStringsA(env);
     }
+    /* Netplay lockstep test (NHL_DET_VTIME): the frame boundary paces at 60 Hz
+     * and raises one vblank per frame, so a flip held for a vblank could only
+     * end on a real-time timeout. */
+    /* Netplay (src/netplay.c, NHL_NETPLAY) runs on the lockstep clock. */
+    if (getenv("NHL_NETPLAY") && *getenv("NHL_NETPLAY")) {
+        extern void netplay_init(void);
+        extern void netplay_shutdown(void);
+        _putenv_s("NHL_DET_VTIME", "1");
+        netplay_init();
+        atexit(netplay_shutdown);
+    }
+    if (getenv("NHL_DET_VTIME") && atoi(getenv("NHL_DET_VTIME")) > 0)
+        _putenv_s("RECOMP_FLIP_PACING", "0");
     /* Portable layout: everything the game writes is in <install folder>\\data (nhl_data_dir.h). */
     if (!nhl_data_dir(base, sizeof base))
         strcpy(base, ".");
     snprintf(s_user_data, sizeof s_user_data, "%s\\SaveData", base);
+    {   /* online: the guest plays on the host's saves, in a folder of its own (netplay.c) */
+        extern void netplay_save_dir(char *dir, size_t n);
+        netplay_save_dir(s_user_data, sizeof s_user_data);
+    }
     snprintf(cache, sizeof cache, "%s\\shadercache", base);
     _putenv_s("RECOMP_D3D11_SHADERCACHE_DIR", cache);
 }
@@ -663,6 +680,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Controllers plug in and out while the game runs: pad 0 is always there (the keyboard
      * drives it) and pads 1-3 follow the connected XInput controllers, controller N being
      * player N (native/overrides/ohci.c). RECOMP_USB_PADS=n instead plugs in a fixed n. */
+    /* Netplay: ports 1 and 2 are plugged in from the start on both PCs, fed by
+     * the network, not by which controllers this PC has. */
+    if (getenv("NHL_NETPLAY") && *getenv("NHL_NETPLAY") && !getenv("RECOMP_USB_PADS")) {
+        _putenv_s("RECOMP_USB_HOTPLUG", "");
+        _putenv_s("RECOMP_USB_PADS", "2");
+    }
     if (!getenv("RECOMP_USB_PADS") && !getenv("RECOMP_USB_HOTPLUG")) _putenv_s("RECOMP_USB_HOTPLUG", "1");
 
     /* Step 2: Initialize Xbox memory layout */

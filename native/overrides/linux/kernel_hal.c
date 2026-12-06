@@ -1107,6 +1107,223 @@ static LONGLONG pz_ms(void)
     return pz_counts(n.QuadPart) * 1000 / pz_freq();
 }
 
+/* PROJECT OVERRIDE (NHL Hitz Pro), netplay groundwork: NHL_DET_VTIME=1 gives the
+ * game thread a virtual clock that depends only on what the game has done, not on
+ * how fast the host ran it: frame N (counted by recomp_manual.c at the game's pad
+ * update) starts at N/60 s, and each clock read inside a frame adds 1 us. Two runs
+ * given the same inputs then read the same times. Other threads keep real time.
+ * All guest clocks (TSC, KeQueryPerformanceCounter, KeQuerySystemTime,
+ * KeQueryInterruptTime, KeTickCount) read it on the game thread. */
+#include "../nhl_atomic64.h"
+volatile LONG nhl_vt_frame;
+static int s_vt_on = -1;
+static DWORD s_vt_tid;
+static uint64_t s_vt_ns;            /* game thread only */
+extern void *xbox_thread_debug_handle(void);
+int nhl_vt_active(void)
+{
+    if (s_vt_on < 0) s_vt_on = getenv("NHL_DET_VTIME") != NULL;
+    if (!s_vt_on) return 0;
+    return s_vt_tid && GetCurrentThreadId() == s_vt_tid;
+}
+/* The game thread is the one that runs the game's pad update (recomp_manual.c). */
+void nhl_vt_set_thread(void) { if (!s_vt_tid) s_vt_tid = GetCurrentThreadId(); }
+/* Lockstep: the game thread is known, so it alone runs DPCs (kernel_bridge.c timer thread). */
+int nhl_vt_enabled(void);
+int nhl_vt_game_known(void) { return nhl_vt_enabled() && s_vt_tid != 0; }
+int nhl_vt_enabled(void) { if (s_vt_on < 0) s_vt_on = getenv("NHL_DET_VTIME") != NULL; return s_vt_on; }
+/* Virtual nanoseconds; each read moves the clock on by 1 us. */
+/* Start of the clock: 10 s at boot; after a sync point (nhl_vt_sync) 1000 s, a
+ * forward jump past any boot, so both machines read the same times from there. */
+static uint64_t s_vt_origin = 10000000000ull;
+static uint64_t vt_base(void) { return s_vt_origin + (uint64_t)nhl_vt_frame * 16666667ull; }
+/* Game thread, between frames: frame numbers restart at 0 and the clock at 1000 s. */
+void nhl_vt_sync(void)
+{
+    s_vt_origin = 1000000000000ull;
+    nhl_vt_frame = 0;
+    s_vt_ns = s_vt_origin;
+}
+extern void nhl_apu_vt_clock(uint64_t ns);   /* overrides/apu_core.c */
+volatile LONG nhl_ls_started;      /* the frame boundary owns KeTickCount and the APU from here */
+long nhl_vt_src[4];   /* reads per source: 0 TSC, 1 QPC, 2 interrupt time, 3 system time */
+uint64_t nhl_vt_ns(void)
+{
+    uint64_t base = vt_base();
+    if (s_vt_ns < base) s_vt_ns = base;
+    s_vt_ns += 1000;
+    if (!nhl_ls_started)
+        nhl_apu_vt_clock(s_vt_ns);    /* before the first frame: the APU follows this clock */
+    return s_vt_ns;
+}
+/* The game's own timer (sub_001D4910, recomp_manual.c): the frame's start time in
+ * TSC ticks, the same however many times it is read. The game turns its timer
+ * into whole ticks and a frame time (0x3FCE18), so even 1 us per read made the
+ * number of game steps depend on how often the frame read the clock. */
+uint64_t nhl_vt_frame_tsc(void)
+{
+    uint64_t ns = vt_base();
+    return (ns / 1000000000ull) * 733333333ull + (ns % 1000000000ull) * 733333333ull / 1000000000ull;
+}
+/* Lockstep frame boundary, part one (recomp_manual.c, before the APU's
+ * frames): hold the game to 60 frames a second of host time, then raise this
+ * frame's one vblank here on the game thread and run what its interrupt
+ * queued (the D3D vblank DPC and the game's vblank callback). */
+extern void nhl_ls_vblank(void);   /* kernel_bridge.c */
+/* Lockstep: the game thread polling DirectSound in a loop between two frame
+ * boundaries (a load waits for a sound to finish, kernel_bridge.c
+ * RtlEnterCriticalSection) would wait forever, since the audio only moves at
+ * a boundary. Counted in the game's own calls, so it happens at the same
+ * point on every PC: past 20000 calls in one frame, every 2000 more run one
+ * frame's vblank, audio and DPCs right there. */
+static unsigned long s_spin_calls;
+volatile LONG nhl_spin_steps;
+int nhl_ls_drain_dpcs(void);
+extern int nhl_apu_lockstep_frame(void);   /* apu_core.c */
+void nhl_ls_spin_note(void)
+{
+    IrqRegs saved;
+    if (!nhl_ls_started || !nhl_vt_active()) return;
+    if (++s_spin_calls < 20000ul || s_spin_calls % 2000ul) return;
+    InterlockedIncrement(&nhl_spin_steps);
+    irq_regs_save(&saved);
+    nhl_ls_vblank();
+    irq_regs_restore(&saved);
+    nhl_apu_lockstep_frame();
+    nhl_ls_drain_dpcs();
+}
+/* Netplay drift correction (src/netplay.c): push the 60 Hz schedule back a little. */
+static volatile LONG64 s_pace_extra;
+void nhl_ls_pace_delay_ns(uint64_t ns) { InterlockedExchangeAdd64(&s_pace_extra, (LONG64)ns); }
+void nhl_ls_frame_start(void)
+{
+    static uint64_t t0, n;
+    IrqRegs saved;
+    uint64_t now, due;
+
+    if (!nhl_vt_enabled())
+        return;
+    if (s_pace_extra) t0 += (uint64_t)InterlockedExchange64(&s_pace_extra, 0);
+    s_spin_calls = 0;
+    now = xbox_HostNowNs();
+    if (!t0 || now > t0 + n * 16666667ull + 100000000ull) {
+        t0 = now;                          /* start, or more than 100 ms behind */
+        n = 0;
+    }
+    due = t0 + n * 16666667ull;
+    if (now < due)
+        xbox_HostSleepNs(due - now);
+    n++;
+    /* KeTickCount: this frame's start in whole virtual milliseconds. The
+     * nv2a ack thread stops writing it once this is set. */
+    *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                           + g_xbox_mem_offset) = (uint32_t)(vt_base() / 1000000ull);
+    InterlockedExchange(&nhl_ls_started, 1);
+    irq_regs_save(&saved);
+    nhl_ls_vblank();
+    irq_regs_restore(&saved);
+}
+
+/* Lockstep DPCs: the game thread drains the queue at its frame boundary,
+ * right after the APU's frames (recomp_manual.c), so what the APU's interrupt
+ * queued runs while the game is parked there, not whenever the timer thread
+ * next woke. The timer thread still drains too: the vblank's DPC (the game's
+ * frame callback) must not wait for the boundary. */
+/* Lockstep, before the first frame (NHL_DET_VTIME): no vblanks on the host's
+ * clock (kernel_bridge.c holds the 60 Hz schedule back); the game thread
+ * raises them itself, one per 16.7 ms of the sleeps it asks for and one
+ * before each wait it blocks in (D3D waits for its vblank event once), and
+ * runs what they queue at once. The count before frame 1 then follows the
+ * game's own calls, not how long the host took to load. */
+extern void nhl_pre_vblank_raw(void);   /* kernel_bridge.c */
+extern void nhl_apu_pre_frames(void);   /* apu_core.c */
+static uint64_t s_pre_ns, s_pre_vbl;
+volatile LONG nhl_pre_vblanks;
+static void nhl_pre_raise(void)
+{
+    IrqRegs saved;
+    irq_regs_save(&saved);
+    nhl_pre_vblank_raw();
+    irq_regs_restore(&saved);
+    s_pre_vbl++;
+    InterlockedIncrement(&nhl_pre_vblanks);
+    nhl_apu_pre_frames();   /* apu_core.c: this vblank's 25 APU frames */
+    {
+        int pend = xbox_DpcPending(), ran = 0;
+        if (pend) {
+            xbox_DispatchGateEnter();
+            irq_regs_save(&saved);
+            ran = xbox_DpcDrainHere();
+            irq_regs_restore(&saved);
+            xbox_DispatchGateLeave();
+        }
+        if (getenv("NHL_DET_WAITLOG") && s_pre_vbl < 12)
+            fprintf(stderr, "[DET] pre vblank %llu: dpc pending %d ran %d, event 26B3BC state %u\n",
+                    (unsigned long long)s_pre_vbl, pend, ran,
+                    *(volatile uint32_t *)((uintptr_t)0x26B3BCu + 4u + g_xbox_mem_offset));
+    }
+}
+static int nhl_pre_on(void)
+{
+    /* The title's only guest thread is the one that waits and sleeps (host
+     * threads run interrupt and deferred routines, which never wait), so its
+     * first wait names it when no timer read has yet. */
+    if (!nhl_vt_enabled() || nhl_ls_started) return 0;
+    nhl_vt_set_thread();
+    return nhl_vt_active();
+}
+/* KeDelayExecutionThread: interval in 100 ns units, negative = relative. */
+void nhl_pre_sleep(int64_t interval)
+{
+    if (!nhl_pre_on()) return;
+    s_pre_ns += interval < 0 ? (uint64_t)(-interval) * 100ull : 1000000ull;
+    while (s_pre_vbl < s_pre_ns / 16666667ull) nhl_pre_raise();
+}
+/* One more vblank for a wait still blocked; -1 when not before the first frame. */
+int nhl_pre_wait_more(int raise)
+{
+    if (!nhl_pre_on()) return -1;
+    if (raise) nhl_pre_raise();
+    return 0;
+}
+void nhl_pre_wait(uint32_t object)
+{
+    if (object >= 0x00600000u) return;   /* see kernel_bridge.c: not a device completion */
+    if (!nhl_pre_on()) return;
+    nhl_pre_raise();
+    if (s_pre_ns < s_pre_vbl * 16666667ull) s_pre_ns = s_pre_vbl * 16666667ull;
+}
+
+int nhl_ls_drain_dpcs(void)
+{
+    IrqRegs saved;
+    int ran;
+
+    if (!nhl_vt_enabled())
+        return 0;
+    if (!xbox_DpcPending())
+        return 0;
+    /* Under the one-CPU gate (RECOMP_DISPATCH_GATE=1), as every other drain:
+     * DPCs never run beside each other or beside an interrupt routine. */
+    xbox_DispatchGateEnter();
+    irq_regs_save(&saved);
+    ran = xbox_DpcDrainHere();
+    irq_regs_restore(&saved);
+    xbox_DispatchGateLeave();
+    return ran;
+}
+/* Determinism test: virtual microseconds this frame's reads have added. */
+long nhl_vt_reads_this_frame(void)
+{
+    uint64_t base = vt_base();
+    return s_vt_ns > base ? (long)((s_vt_ns - base) / 1000ull) : 0;
+}
+/* Read without moving it (KeTickCount, written by another thread). */
+uint32_t nhl_vt_ms_peek(void)
+{
+    uint64_t base = vt_base();
+    return (uint32_t)((s_vt_ns > base ? s_vt_ns : base) / 1000000ull);
+}
 /* GetTickCount() as the guest sees it: paused time removed. */
 uint32_t xbox_tick_ms(void)
 {
@@ -1129,6 +1346,12 @@ static void xbox_update_tick_count(void)
 LARGE_INTEGER __stdcall xbox_KeQueryPerformanceCounter(void)
 {
     LARGE_INTEGER counter;
+    if (nhl_vt_active()) {
+        uint64_t ns = (nhl_vt_src[1]++, nhl_vt_ns());
+        counter.QuadPart = (LONGLONG)((ns / 1000000000ull) * (uint64_t)pz_freq()
+                         + (ns % 1000000000ull) * (uint64_t)pz_freq() / 1000000000ull);
+        return counter;
+    }
     QueryPerformanceCounter(&counter);
     counter.QuadPart -= pz_counts(counter.QuadPart);
     return counter;
@@ -1192,6 +1415,10 @@ VOID __stdcall xbox_KeQuerySystemTime(PLARGE_INTEGER CurrentTime)
     if (!CurrentTime)
         return;
 
+    if (nhl_vt_active()) {   /* a fixed date: 2026-01-01 00:00 UTC, plus virtual time */
+        CurrentTime->QuadPart = 134117856000000000LL + (LONGLONG)((nhl_vt_src[3]++, nhl_vt_ns()) / 100ull);
+        return;
+    }
     InitOnceExecuteOnce(&s_time_once, anchor_system_time, NULL, NULL);
     QueryPerformanceCounter(&now);
     delta = now.QuadPart - pz_counts(now.QuadPart) - s_time_anchor_counts;
@@ -1830,6 +2057,7 @@ ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
      * scale by 10,000. Resolution is coarser than the real kernel's, but it is
      * monotonic, which is the property callers actually depend on.
      */
+    if (nhl_vt_active()) return (ULONGLONG)((nhl_vt_src[2]++, nhl_vt_ns()) / 100ull);
     return (ULONGLONG)(GetTickCount64() - (ULONGLONG)pz_ms()) * 10000ULL;
 }
 
@@ -1858,6 +2086,10 @@ uint64_t xbox_ReadTimeStampCounter(void)
     static LARGE_INTEGER origin;
     LARGE_INTEGER now;
 
+    if (nhl_vt_active()) {
+        uint64_t ns = (nhl_vt_src[0]++, nhl_vt_ns());
+        return (ns / 1000000000ull) * XBOX_TSC_HZ + (ns % 1000000000ull) * XBOX_TSC_HZ / 1000000000ull;
+    }
     if (freq.QuadPart == 0) {
         QueryPerformanceFrequency(&freq);
         QueryPerformanceCounter(&origin);

@@ -85,9 +85,11 @@ target_sources(xbox_kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/kernel
 target_sources(xbox_kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/kernel_hal.c")
 
 get_target_property(apu_sources xbox_apu SOURCES)
-list(REMOVE_ITEM apu_sources apu_vp.c apu_xaudio2.c apu_mmio_hook.c)
+list(REMOVE_ITEM apu_sources apu_core.c apu_vp.c apu_xaudio2.c apu_mmio_hook.c)
 set_property(TARGET xbox_apu PROPERTY SOURCES "${apu_sources}")
 target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/apu_vp.c")
+# Project-local copy of apu_core.c: under NHL_DET_VTIME the frame thread is paced by game frames (netplay lockstep).
+target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/apu_core.c")
 # Project-local copy of apu_mmio_hook.c: RECOMP_APU_TRACE is read once, not with getenv on every trapped APU register access.
 target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/overrides/apu_mmio_hook.c")
 # Project-local copies of ohci.c and usb_gamepad.c: controllers plug in and out while the game runs (hot-plug).
@@ -156,11 +158,15 @@ endif()
 # time, so a newly generated file (an extra chunk, recomp_stubs_unresolved.c)
 # is silently left out of the build and shows up as unresolved externals.
 file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/nhl_hooks.cmake)
+nhl_hook_generated_functions("${RECOMP_GEN_SOURCES}")
 
 # Core game sources
 set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
+    src/netplay.c                  # lockstep netplay (NHL_NETPLAY developer switch)
+    src/online_menu.c              # the F1 menu's ONLINE tab
     src/widescreen.c
     src/nv2a_kickoff.c
     src/backend_d3d11.c
@@ -226,6 +232,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     dxguid
     $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
     winmm
+    ws2_32                          # src/netplay.c
     # Lets the fault handler resolve the host RIP back to the generated
     # function's symbol, i.e. to the guest function that faulted.
     dbghelp
