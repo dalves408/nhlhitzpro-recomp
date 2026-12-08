@@ -42,10 +42,10 @@ Get the files from the [latest release](https://github.com/dalves408/nhlhitzpro-
 
 | | File | What it is |
 |---|---|---|
-| **Windows** | `NHLHitzPro-Setup-1.1.4.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
-| | `NHLHitzPro-v1.1.4-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
-| **Linux** | `NHLHitzPro-1.1.4-x86_64.AppImage` | The whole game in one file, with its own Setup |
-| | `NHLHitzPro-1.1.4-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
+| **Windows** | `NHLHitzPro-Setup-1.1.5.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
+| | `NHLHitzPro-v1.1.5-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
+| **Linux** | `NHLHitzPro-1.1.5-x86_64.AppImage` | The whole game in one file, with its own Setup |
+| | `NHLHitzPro-1.1.5-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
 
 The Windows installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
@@ -79,7 +79,7 @@ On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows
 
 **Windows**
 
-1. Run `NHLHitzPro-Setup-1.1.4.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
+1. Run `NHLHitzPro-Setup-1.1.5.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
 2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
 3. Optionally tick the **hi-res texture pack** task (off by default; see below).
 4. Start **NHL Hitz Pro** from the Start menu.
@@ -131,11 +131,26 @@ Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to qui
 
 ## Play online
 
-The game has no online mode (the Xbox original had none), but you can play with friends over the internet by streaming: one PC runs the game and streams it, and each friend watches the stream while their controller joins the game as player 2, 3 or 4. This was tested with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), which are free and need no accounts.
+From 1.1.5 two players can play each other online, each on their own PC (Windows or Linux, in any mix). Both PCs run the whole game and only the controller presses travel over the network, so each player sees full quality with no stream in between.
+
+1. Both players install the same version, then press **F1** in the game and open the **ONLINE** tab.
+2. Each types a name. One player chooses **Play as: Host** and **OPEN LOBBY**.
+3. The other chooses **Play as: Join** and **SEARCH FOR HOST**, which looks on the home network and on [Tailscale](https://tailscale.com), [NetBird](https://netbird.io), Radmin VPN and Hamachi networks. You can also type the host's address. Then **JOIN LOBBY**.
+4. In the lobby you can chat (keyboard, or the controller's letter dial). When you're both ready, the host picks **START GAME**.
+
+Both games restart into the online game, skip the intro movies and meet at the title screen. The host is player 1 and the guest is player 2. The host's frame rate setting and saves (rosters, created players, records) are used for the match; the guest's own saves are not changed. You can keep chatting from the ONLINE tab during the game, and your friend's messages pop up over the game.
+
+- **Network:** over the internet, the easiest way is for both of you to join the same free VPN network, such as Tailscale. Otherwise the host's UDP port 47610 (changeable on the tab) must be forwarded in their router. Windows may ask to allow the game through the firewall the first time: allow it.
+- **If the connection drops:** after 3 seconds a screen shows how long you have been waiting; the game picks up again if your friend comes back. If they leave, you can keep playing on your own or quit.
+- F1 and Esc don't pause an online game. **LEAVE ONLINE** on the ONLINE tab goes back to playing offline.
+
+### Streaming (3 or 4 players)
+
+To play with more friends, one PC can run the game and stream it: each friend watches the stream while their controller joins the game as player 2, 3 or 4. This was tested with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), which are free and need no accounts.
 
 **On the PC that runs the game (the host):**
 
-1. Install [Sunshine](https://github.com/LizardByte/Sunshine/releases). On Windows, also install [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases): without it Sunshine can't pass your friends' controllers to the game. On Linux, Sunshine creates the controllers itself. A Linux host needs a release newer than 1.1.4: 1.1.4 and earlier on Linux only use controller 1.
+1. Install [Sunshine](https://github.com/LizardByte/Sunshine/releases). On Windows, also install [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases): without it Sunshine can't pass your friends' controllers to the game. On Linux, Sunshine creates the controllers itself. A Linux host needs 1.1.5 or newer: 1.1.4 and earlier on Linux only use controller 1.
 2. Open `https://localhost:47990` and choose a Sunshine username and password.
 3. Under **Applications**, add the game: name `NHL Hitz Pro`; command `"C:\Games\NHL Hitz Pro\nhl_hitz_pro_recomp.exe"` (or wherever you installed it), with that folder as the working directory. On Linux, the command is the AppImage's full path.
 
