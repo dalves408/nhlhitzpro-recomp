@@ -167,6 +167,7 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/netplay.c                  # lockstep netplay (NHL_NETPLAY developer switch)
     src/online_menu.c              # the F1 menu's ONLINE tab
+    src/phone_chat.c               # the online chat on a phone (a small web page, QR code in F1)
     src/widescreen.c
     src/nv2a_kickoff.c
     src/backend_d3d11.c

@@ -540,6 +540,21 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 /* ── WinMain ───────────────────────────────────────────────── */
 
+/* Netplay: how many pads to plug in, the same on every PC: one per player of the online game. The lobby's
+ * NHL_NETPLAY_NAMES has a name for each port in use ("a|b||"), ports from 1 up; without it (the developer
+ * switches) 2. */
+static const char *netplay_pad_count(void)
+{
+    const char *n = getenv("NHL_NETPLAY_NAMES");
+    int port = 0, last = 0, have = 0;
+    if (!n || !*n) return "2";
+    for (; ; n++) {
+        if (*n == '|' || !*n) { if (have) last = port + 1; port++; have = 0; if (!*n || port >= 4) break; }
+        else have = 1;
+    }
+    return last <= 1 ? "2" : last == 2 ? "2" : last == 3 ? "3" : "4";
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)
 {
@@ -680,11 +695,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Controllers plug in and out while the game runs: pad 0 is always there (the keyboard
      * drives it) and pads 1-3 follow the connected XInput controllers, controller N being
      * player N (native/overrides/ohci.c). RECOMP_USB_PADS=n instead plugs in a fixed n. */
-    /* Netplay: ports 1 and 2 are plugged in from the start on both PCs, fed by
-     * the network, not by which controllers this PC has. */
+    /* Netplay: one pad per player (2 to 4) is plugged in from the start on every PC,
+     * fed by the network, not by which controllers this PC has. */
     if (getenv("NHL_NETPLAY") && *getenv("NHL_NETPLAY") && !getenv("RECOMP_USB_PADS")) {
         _putenv_s("RECOMP_USB_HOTPLUG", "");
-        _putenv_s("RECOMP_USB_PADS", "2");
+        _putenv_s("RECOMP_USB_PADS", netplay_pad_count());
     }
     if (!getenv("RECOMP_USB_PADS") && !getenv("RECOMP_USB_HOTPLUG")) _putenv_s("RECOMP_USB_HOTPLUG", "1");
 

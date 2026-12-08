@@ -48,8 +48,15 @@ typedef struct {
 } NuiRow;
 
 /* The ONLINE tab's lobby: a chat drawn as message bubbles in place of the rows (online_menu.c). */
-typedef struct { int who; const char *text; } NuiChatLine;     /* who: 0 the friend (left), 1 me (right), 2 the lobby */
+/* who: 0 another player (left), 1 me (right), 2 the lobby. name/color: who sent it (who 0; NULL: no name) */
+typedef struct { int who; const char *text; const char *name; uint32_t color; } NuiChatLine;
+/* a player card over the chat: P1..P4. name NULL: an open place ("Open", "waiting...") */
+typedef struct { const char *name, *sub; uint32_t color; int you; } NuiSeat;
+#define NUI_SEATS 4
 typedef struct {
+    NuiSeat seats[NUI_SEATS];      /* nseats > 0: the cards in place of the title */
+    int nseats;
+    int no_open;                   /* only the nseats cards (the online game: no "Open" places) */
     const char *title, *status;    /* the header: the friend's name (or "Lobby"), and a line under it */
     const NuiChatLine *lines;      /* oldest first; the newest that fit are shown */
     int nlines;
@@ -60,8 +67,15 @@ typedef struct {
     int dial_caps;                 /* capitals */
     const char *words[3];          /* suggestions: the right stick left / up / right takes one */
     int nwords;
+    int phone;                     /* the PHONE chip: 0 none, 1 shown, 2 shown and the QR card open over the chat */
+    const unsigned char *qr;       /* the card's code: qr_n * qr_n modules, 1 dark (qr_n 0: no code, only the note) */
+    int qr_n;
+    const char *phone_url;         /* the address under the code */
+    const char *phone_note;        /* a line under it ("1 phone connected", or why it cannot) */
+    int phone_ok;                  /* the note is good news: a green dot */
 } NuiChat;
 #define NUI_CHAT_SEND 100          /* NUI_HIT_ROW id of the send button */
+#define NUI_CHAT_PHONE 101         /* NUI_HIT_ROW id of the PHONE chip */
 /* The dial's 8 slices, clockwise from the top; in each, the letters of the bottom, right, left and top face
  * buttons (Xbox A, B, X, Y). */
 extern const char *const NUI_DIAL[8];

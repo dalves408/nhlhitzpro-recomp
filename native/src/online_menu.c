@@ -1,24 +1,28 @@
 /* online_menu.c -- the F1 menu's ONLINE tab (see online_menu.h).
  *
- * Rows:   Play as (Host / Join), Your name, Host's address (Join only), Port, Your address (shown), Status (shown)
+ * Rows:   Play as (Host / Join), Your name, Players on this PC (1-3), Host's address (Join only), Port,
+ *         Your address (shown), Status (shown)
  * Buttons: Join: SEARCH FOR HOST, JOIN LOBBY, CLOSE MENU; Host: OPEN LOBBY, CLOSE MENU;
  *          LEAVE ONLINE while an online game runs.
- * The lobby page (netplay.c netplay_lobby_*): the game keeps running offline while the two players meet and chat.
- * Rows: Status, the last chat lines, Message. Buttons: START GAME (host only), LEAVE LOBBY, CLOSE MENU.
+ * The lobby page (netplay.c netplay_lobby_*): the game keeps running offline while the players meet and chat:
+ * up to 4 players on up to 4 PCs (couch players count). Cards P1..P4, the chat, Message. Buttons: START GAME (host only), LEAVE LOBBY, CLOSE MENU.
  * START GAME restarts both games into the online game; om_poll (called every frame by both backends) does the
  * restart, so the guest goes along even with its menu closed. The lobby has no time limit.
  * The input delay is not a setting: netplay.c picks the least the ping allows.
  *
- * settings.ini [online]: role = 0 host / 1 join, name = text (empty: the PC's name), address = text, port = 1..65535.
+ * settings.ini [online]: role = 0 host / 1 join, name = text (empty: the PC's name), players = 1..3, address = text,
+ * port = 1..65535.
  *
  * The online game itself is a restart with the netplay switches (netplay.c) in this process's environment:
- *   host:  NHL_NETPLAY=host:<port>, NHL_NETPLAY_PEER=<the guest's lobby address> (this PC sends first, so its
- *          firewall or router lets the friend's packets back in);
- *   join:  NHL_NETPLAY=join:<host>:<port>, NHL_NETPLAY_LOCALPORT=<port> when the lobby had it.
+ *   host:  NHL_NETPLAY=host:<port>, NHL_NETPLAY_GUESTS=<slot:ports:ip:port of each guest's lobby> (this PC sends
+ *          first, so its firewall or router lets the guests' packets back in);
+ *   join:  NHL_NETPLAY=join:<host>:<port>, NHL_NETPLAY_SLOT=<1..3>, NHL_NETPLAY_LOCALPORT=<port> when the lobby had it;
+ *   both:  NHL_NETPLAY_PORTS=<this PC's game ports, hex>, NHL_NETPLAY_NAMES=<a|b|c|d, one per port>.
  * SEARCH FOR HOST (netplay_find_start) asks the local networks, VPNs and Tailscale peers on the port, and puts the
  * host it finds in the address row; an open lobby answers it.
  * Leaving clears them, and what main.c / main_linux.c set because of them, and restarts the game offline. */
 #include "online_menu.h"
+#include "phone_chat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +45,7 @@ extern void netplay_status(char *out, size_t n);
 extern int  netplay_local_addrs(char *out, size_t n);
 extern void netplay_find_start(int port);
 extern int  netplay_find_result(char *addr, size_t an, char *msg, size_t mn);
-extern int  netplay_lobby_open(int host, const char *addr, int port, const char *name);
+extern int  netplay_lobby_open(int host, const char *addr, int port, const char *name, int players);
 extern const char *netplay_lobby_friend(void);
 extern void netplay_lobby_close(int tell);
 extern int  netplay_lobby_state(void);
@@ -52,14 +56,17 @@ extern void netplay_lobby_status(char *out, size_t n);
 extern int  netplay_lobby_line(int back, int *who, char *name, size_t nn, char *text, size_t tn);
 extern int  netplay_lobby_say(const char *text);
 extern int  netplay_lobby_go(void);
-extern void netplay_lobby_peer(char *ip, size_t n, int *port, int *bound_port);
+extern void netplay_lobby_plan(char *guests, size_t gn, char *host_ip, size_t hn, int *host_port, unsigned *ports,
+                               int *slot, char *names, size_t nn, int *bound_port);
+extern int  netplay_lobby_seats(char names[][33], int *players, int *rtt, int *you, int max);
 extern int  netplay_chat_on(void);
-extern unsigned netplay_chat_heard(char *text, size_t tn);
+extern unsigned netplay_chat_heard(char *name, size_t nn, char *text, size_t tn);
 enum { LB_OFF, LB_WAITING, LB_TOGETHER, LB_GO, LB_CLOSED };   /* netplay.c NP_LB_* */
 
-enum { R_ROLE, R_NAME, R_ADDR, R_PORT, R_MINE, R_STATUS, R_ROWS };
+enum { R_ROLE, R_NAME, R_PLAYERS, R_ADDR, R_PORT, R_MINE, R_STATUS, R_ROWS };
 enum { BK_SEARCH, BK_START, BK_CLOSE };             /* buttons; Host has no SEARCH */
 static int s_role;
+static int s_players = 1;                           /* players on this PC: 1..3 */
 static int nbut(void) { return s_role ? 3 : 2; }
 static int bk(int sel) { return sel < R_ROWS ? -1 : sel - R_ROWS + (s_role ? 0 : 1); }
 static int bsel(int kind) { return R_ROWS + kind - (s_role ? 0 : 1); }
@@ -89,13 +96,24 @@ static char s_lstatus[160], s_lname[LB_SHOWN][34], s_ltext[LB_SHOWN][LB_MSG_MAX 
 /* the chat page (nhl_ui.c draws it): the newest LB_FEED lines, oldest first */
 #define LB_FEED 16
 static NuiChatLine s_feed[LB_FEED];
-static char s_feed_text[LB_FEED][LB_MSG_MAX + 2];
+static char s_feed_text[LB_FEED][LB_MSG_MAX + 2], s_feed_name[LB_FEED][34];
+/* the player cards: P1..P4 (a PC with 2 players has 2 cards: "sam", "sam 2") */
+static const uint32_t SEAT_COL[4] = { 0x1F5FBF, 0xC8282E, 0x2A9244, 0xD9801A };
+static char s_seat_name[4][36], s_seat_sub[4][24], s_pc_name[4][33];
+static int s_pc_first[4], s_npc;
+/* the phone chat (phone_chat.c): the QR card over the chat, and its code */
+static int s_phone_card;
+static unsigned char s_qr[41 * 41];
+static int s_qr_n;
+static char s_qr_for[128], s_phone_note[96];
+static unsigned s_phone_sig;
+static unsigned s_pad_y_prev;
 static NuiChat s_chatv;
 /* the pop-up over the game: the friend's newest message for a few seconds */
 #define OM_TOAST_MS 5000
 static unsigned s_toast_seen;
 static uint32_t s_toast_at;
-static char s_toast_text[LB_MSG_MAX + 2];
+static char s_toast_text[LB_MSG_MAX + 2], s_toast_name[34];
 /* typing with the pad: the letter dial (om_pad) */
 static int s_dial, s_dial_fresh, s_dial_slice = -1, s_dial_caps, s_dial_lt, s_dial_flick, s_nwords;
 static unsigned s_dial_prev;
@@ -127,7 +145,7 @@ static char s_msg[128], s_mine[160], s_status[160];
 static void port_set(int p);
 static void addr_changed(void);
 static void name_step(int dir);
-static char s_v_port[16], s_v_addr[OM_ADDR_MAX + 8];
+static char s_v_port[16], s_v_addr[OM_ADDR_MAX + 8], s_v_players[8];
 
 /* ---- settings.ini [online] (text values, so not GetPrivateProfileInt) ----------------------------------- */
 static int ini_get(const char *key, char *out, size_t n)
@@ -199,6 +217,7 @@ static void load(void)
     if (ini_get("role", b, sizeof b)) s_role = atoi(b) == 1;
     if (ini_get("address", b, sizeof b)) snprintf(s_addr, sizeof s_addr, "%s", b);
     if (ini_get("name", b, sizeof b)) snprintf(s_name, sizeof s_name, "%s", b);
+    if (ini_get("players", b, sizeof b) && atoi(b) >= 1 && atoi(b) <= 3) s_players = atoi(b);
     if (ini_get("port", b, sizeof b) && atoi(b) > 0 && atoi(b) < 65536) s_port = atoi(b);
 }
 
@@ -217,7 +236,8 @@ static void env_clear(void)
     /* not NHL_NETPLAY_BIND: a developer switch (tests on one PC), kept through restarts */
     static const char *const k[] = { "NHL_NETPLAY", "NHL_NETPLAY_PEER", "NHL_NETPLAY_LOCALPORT",
         "NHL_NETPLAY_DELAY", "NHL_NETPLAY_SCRIPT", "NHL_NETPLAY_LOG", "NHL_NETPLAY_HASHLOG",
-        "NHL_NETPLAY_NAME", "NHL_NETPLAY_FRIEND",
+        "NHL_NETPLAY_NAME", "NHL_NETPLAY_FRIEND", "NHL_NETPLAY_PORTS", "NHL_NETPLAY_GUESTS", "NHL_NETPLAY_SLOT",
+        "NHL_NETPLAY_NAMES", "NHL_PHONE",
         /* set by main.c / main_linux.c because netplay was on */
         "NHL_DET_VTIME", "RECOMP_USB_PADS", "RECOMP_USB_HOTPLUG", "RECOMP_FLIP_PACING" };
     size_t i;
@@ -299,7 +319,7 @@ static void start(void)
         s_sel = R_ADDR;
         return;
     }
-    if (!netplay_lobby_open(s_role == 0, s_addr, s_port, s_name)) {
+    if (!netplay_lobby_open(s_role == 0, s_addr, s_port, s_name, s_players)) {
         netplay_lobby_status(s_msg, sizeof s_msg);
         return;
     }
@@ -308,24 +328,32 @@ static void start(void)
     s_sel = L_MSG;
 }
 
-/* The host pressed START GAME and both said yes: restart into the online game. */
+/* The host pressed START GAME and every guest said yes: restart into the online game. */
 static void go_online(void)
 {
-    char v[160], ip[64];
-    int port, bound, host = netplay_lobby_host();
-    netplay_lobby_peer(ip, sizeof ip, &port, &bound);
+    char v[160], ip[64], guests[300], names[4 * 34];
+    int port, bound, slot, host = netplay_lobby_host();
+    unsigned ports;
+    netplay_lobby_plan(guests, sizeof guests, ip, sizeof ip, &port, &ports, &slot, names, sizeof names, &bound);
     env_clear();
     env_set("NHL_NETPLAY_NAME", s_name);                     /* the chat in the game keeps the lobby's names */
     env_set("NHL_NETPLAY_FRIEND", netplay_lobby_friend());
+    env_set("NHL_NETPLAY_NAMES", names);
+    if (phone_state() == 2) {                                /* the phone keeps its link through the restart */
+        snprintf(v, sizeof v, "%d:%s", phone_port(), phone_key()); env_set("NHL_PHONE", v);
+    }
+    snprintf(v, sizeof v, "%x", ports ? ports : 1u); env_set("NHL_NETPLAY_PORTS", v);
     if (host) {
         snprintf(v, sizeof v, "host:%d", s_port); env_set("NHL_NETPLAY", v);
-        snprintf(v, sizeof v, "%s:%d", ip, port); env_set("NHL_NETPLAY_PEER", v);
+        env_set("NHL_NETPLAY_GUESTS", guests);
     } else {
         snprintf(v, sizeof v, "join:%s:%d", ip, port); env_set("NHL_NETPLAY", v);
+        snprintf(v, sizeof v, "%d", slot); env_set("NHL_NETPLAY_SLOT", v);
         if (bound) { snprintf(v, sizeof v, "%d", bound); env_set("NHL_NETPLAY_LOCALPORT", v); }
     }
     netplay_lobby_close(0);
-    fprintf(stderr, "[ONLINE] lobby: restarting into the online game as %s (%s:%d)\n", host ? "host" : "guest", ip, port);
+    fprintf(stderr, "[ONLINE] lobby: restarting into the online game as %s (ports %x, %s%s%s:%d)\n", host ? "host" : "guest",
+            ports, host ? "guests " : "", host ? guests : ip, host ? "" : "", host ? s_port : port);
     fflush(stderr);
     do_restart();
 }
@@ -346,7 +374,7 @@ static void lobby_send(void)
 {
     if (!s_chat[0]) return;
     if (netplay_lobby_say(s_chat)) { s_chat[0] = 0; s_quick = -1; }
-    else if (netplay_on()) snprintf(s_msg, sizeof s_msg, "Not sent: your friend is not connected right now.");
+    else if (netplay_on()) snprintf(s_msg, sizeof s_msg, "Not sent: the others are not connected right now.");
     else if (netplay_lobby_state() != LB_TOGETHER) snprintf(s_msg, sizeof s_msg, "Nobody to send it to yet.");
     else snprintf(s_msg, sizeof s_msg, "Wait a moment: messages are still on their way.");
 }
@@ -365,6 +393,41 @@ void om_init(int (*cfg_path)(char *, size_t), void (*restart)(void))
     s_cfg_path = cfg_path;
     s_restart = restart;
     load();
+    {   /* NHL_PHONE=<port>:<code>: the lobby had the phone chat on; the online game takes it over (same link) */
+        const char *v = getenv("NHL_PHONE");
+        int port = v ? atoi(v) : 0;
+        const char *k = v ? strchr(v, ':') : NULL;
+        if (port > 0 && k) phone_start(port, k + 1, 10000);
+    }
+}
+
+/* PHONE (the chip, or the pad's Y): show or hide the QR card; the first time, start the phone chat */
+static void phone_toggle(void)
+{
+    s_phone_card ^= 1;
+    if (s_phone_card && phone_state() <= 0) {
+        phone_start((s_port > 0 ? s_port : OM_PORT_DEFAULT) + 1, NULL, 0);
+        fprintf(stderr, "[ONLINE] phone chat: starting on TCP %d\n", (s_port > 0 ? s_port : OM_PORT_DEFAULT) + 1);
+    }
+    s_phone_sig = ~0u;
+}
+
+/* the card's code, address and note from phone_chat.c; returns a number that changes when they do */
+static unsigned phone_fill(NuiChat *ch)
+{
+    int st = phone_state(), n = phone_count();
+    ch->phone = s_phone_card ? 2 : 1;
+    ch->qr = NULL; ch->qr_n = 0; ch->phone_url = NULL; ch->phone_ok = 0;
+    if (st == 2) {
+        const char *u = phone_url();
+        if (strcmp(u, s_qr_for)) { snprintf(s_qr_for, sizeof s_qr_for, "%s", u); s_qr_n = phone_qr(u, s_qr, (int)sizeof s_qr); }
+        ch->qr = s_qr; ch->qr_n = s_qr_n; ch->phone_url = s_qr_for;
+        if (n) { snprintf(s_phone_note, sizeof s_phone_note, "%d phone%s connected", n, n > 1 ? "s" : ""); ch->phone_ok = 1; }
+        else snprintf(s_phone_note, sizeof s_phone_note, "No phone yet");
+    } else if (st == 1) snprintf(s_phone_note, sizeof s_phone_note, "Starting ...");
+    else snprintf(s_phone_note, sizeof s_phone_note, "%s", phone_url());
+    ch->phone_note = s_phone_note;
+    return (unsigned)st * 16u + (unsigned)n + (unsigned)s_phone_card * 256u;
 }
 
 void om_open(void)
@@ -411,8 +474,10 @@ int om_tick(void)
     om_poll();
     if (lobby()) {
         int was = s_sel;
+        NuiChat tmp;
         if (s_sel >= L_ROWS + lnbut()) s_sel = L_ROWS + lnbut() - 1;   /* the host's START GAME went */
-        return lobby_refresh() || was != s_sel;
+        memset(&tmp, 0, sizeof tmp);
+        return lobby_refresh() || was != s_sel || phone_fill(&tmp) != s_phone_sig;
     }
     if (s_searching) {
         char a[OM_ADDR_MAX + 1];
@@ -439,24 +504,26 @@ static const char *help(void)
     if (lobby()) {
         int st = netplay_lobby_state();
         if (s_dial) return "Point the left stick at a slice, then press the button on the letter";
+        if (s_phone_card) return "The code is just for this PC.  Y or PHONE again hides it";
         if (s_sel == L_MSG) return "Type, Enter sends.  Pad: A types, Left/Right picks a ready message";
         switch (lbk(s_sel)) {
-        case LK_START: return st == LB_TOGETHER ? "Both games restart into the online game" : "Wait for your friend to join";
+        case LK_START: return st == LB_TOGETHER ? "Every game restarts into the online game" : "Wait for your friends to join";
         case LK_LEAVE: return netplay_on() ? "Restarts the game offline" : "Back to the ONLINE settings";
         }
-        if (st == LB_WAITING && lhost()) return "Your friend picks Join, then JOIN LOBBY";
+        if (st == LB_WAITING && lhost()) return "Your friends pick Join, then JOIN LOBBY. Up to 4 players";
         if (st == LB_TOGETHER && !lhost()) return "The host starts the game";
         return netplay_on() ? "F1 or Esc closes  -  the game goes on" : "F1 or Esc closes - the lobby stays open";
     }
     switch (s_sel) {
     case R_ROLE:  return "Host opens a lobby. Join plays on the host's saves.";
-    case R_NAME:  return "What your friend sees. Empty: this PC's name. Pad: Left/Right, A, X";
+    case R_PLAYERS: return "How many play on this PC (more pads). Up to 4 players in all";
+    case R_NAME:  return "What the others see. Empty: this PC's name. Pad: Left/Right, A, X";
     case R_ADDR:  return "Type or Ctrl+V, or SEARCH FOR HOST. Pad: Left/Right, A, X";
-    case R_PORT:  return "Both players use the same UDP port (default 47610)";
+    case R_PORT:  return "Every player uses the same UDP port (default 47610)";
     }
     switch (bk(s_sel)) {
     case BK_SEARCH: return "Looks on your home network, VPNs, Tailscale and NetBird";
-    case BK_START:  return netplay_on() ? "Restarts the game offline" : s_role ? "Meet the host and chat; the host starts the game" : "Wait for your friend and chat; you start the game";
+    case BK_START:  return netplay_on() ? "Restarts the game offline" : s_role ? "Meet the host and chat; the host starts the game" : "Wait for your friends and chat; you start the game";
     }
     return "F1 or Esc closes  -  saved at once";
 }
@@ -484,10 +551,42 @@ static void lobby_fill(NuiSettings *u)
         int n = 0, back, who;
         char nm[34];
         const char *f = netplay_lobby_friend();
-        for (back = LB_FEED - 1; back >= 0; back--)
-            if (netplay_lobby_line(back, &who, nm, sizeof nm, s_feed_text[n], sizeof s_feed_text[n])) {
-                s_feed[n].who = who; s_feed[n].text = s_feed_text[n]; n++;
+        int pl[4], rtt[4], you[4], k, j, seat = 0, others = 0;
+        s_npc = netplay_lobby_seats(s_pc_name, pl, rtt, you, 4);
+        for (k = 0; k < s_npc; k++) {
+            s_pc_first[k] = seat;
+            if (!you[k]) others++;
+            for (j = 0; j < pl[k] && seat < 4; j++, seat++) {
+                NuiSeat *t = &s_chatv.seats[seat];
+                if (j) snprintf(s_seat_name[seat], sizeof s_seat_name[seat], "%.28s %d", s_pc_name[k], j + 1);
+                else snprintf(s_seat_name[seat], sizeof s_seat_name[seat], "%s", s_pc_name[k]);
+                if (netplay_on())          /* the online game: one entry per game port */
+                    snprintf(s_seat_sub[seat], sizeof s_seat_sub[seat], "%s", you[k] ? "This PC" : k == 0 ? "Host" : "Online");
+                else if (you[k]) snprintf(s_seat_sub[seat], sizeof s_seat_sub[seat], k == 0 ? "Host - you" : "You");
+                else if (k == 0) snprintf(s_seat_sub[seat], sizeof s_seat_sub[seat], "Host - ping %d ms", rtt[k]);
+                else snprintf(s_seat_sub[seat], sizeof s_seat_sub[seat], "ping %d ms", rtt[k]);
+                t->name = s_seat_name[seat]; t->sub = s_seat_sub[seat]; t->color = SEAT_COL[seat]; t->you = you[k];
             }
+        }
+        for (; seat < 4; seat++) memset(&s_chatv.seats[seat], 0, sizeof s_chatv.seats[seat]);
+        s_chatv.nseats = s_npc ? 4 : 0;
+        s_chatv.no_open = netplay_on();
+        if (netplay_on()) {        /* the online game: one card per game port, no open places */
+            for (seat = 0; seat < 4 && seat < s_npc; seat++) s_chatv.seats[seat].color = SEAT_COL[seat];
+            s_chatv.nseats = s_npc;
+        }
+        for (back = LB_FEED - 1; back >= 0; back--)
+            if (netplay_lobby_line(back, &who, s_feed_name[n], sizeof s_feed_name[n], s_feed_text[n], sizeof s_feed_text[n])) {
+                s_feed[n].who = who; s_feed[n].text = s_feed_text[n];
+                s_feed[n].name = NULL; s_feed[n].color = 0;
+                if (who == 0 && others > 1) {        /* more than one other player: whose it is, in their card's colour */
+                    s_feed[n].name = s_feed_name[n];
+                    for (k = 0; k < s_npc; k++)
+                        if (!strcmp(s_pc_name[k], s_feed_name[n])) { s_feed[n].color = SEAT_COL[s_pc_first[k] & 3]; break; }
+                }
+                n++;
+            }
+        (void)nm;
         s_chatv.title = f[0] ? f : lhost() ? "Your lobby" : "Lobby";
         s_chatv.status = s_lstatus;
         s_chatv.lines = s_feed;
@@ -506,11 +605,12 @@ static void lobby_fill(NuiSettings *u)
         words_find();
         s_chatv.nwords = s_dial ? s_nwords : 0;
         memcpy(s_chatv.words, s_words, sizeof s_words);
+        s_phone_sig = phone_fill(&s_chatv);
         u->chat = &s_chatv;
     }
     {   /* the player sees the messages here: no pop-up for them */
-        char t[LB_MSG_MAX + 2];
-        s_toast_seen = netplay_chat_heard(t, sizeof t);
+        char t[LB_MSG_MAX + 2], w[34];
+        s_toast_seen = netplay_chat_heard(w, sizeof w, t, sizeof t);
         s_toast_at = 0;
     }
     i = 0;
@@ -528,17 +628,20 @@ void om_fill(NuiSettings *u)
     if (lobby()) { lobby_fill(u); return; }
     memset(r, 0, sizeof(NuiRow) * R_ROWS);
     r[R_ROLE].label = "Play as";
-    r[R_ROLE].value = s_role ? "Join (player 2)" : "Host (player 1)";
+    r[R_ROLE].value = s_role ? "Join" : "Host (P1)";
     r[R_NAME].label = "Your name";
     snprintf(s_v_name, sizeof s_v_name, "%s%s", s_name, s_sel == R_NAME ? "_" : "");
     r[R_NAME].value = s_v_name[0] ? s_v_name : "PC name";
+    r[R_PLAYERS].label = "Players on this PC";
+    snprintf(s_v_players, sizeof s_v_players, "%d", s_players);
+    r[R_PLAYERS].value = s_v_players;
     r[R_ADDR].label = "Host's address";
     if (s_role) {
         snprintf(s_v_addr, sizeof s_v_addr, "%s%s", s_addr, s_sel == R_ADDR ? "_" : "");
         r[R_ADDR].value = s_v_addr[0] ? s_v_addr : "-";
     } else {
         r[R_ADDR].label = "Friend's address";
-        r[R_ADDR].note = "Not needed: your friend joins your lobby";
+        r[R_ADDR].note = "Not needed: your friends join your lobby";
         r[R_ADDR].disabled = 1;
     }
     r[R_PORT].label = "Port";
@@ -602,7 +705,7 @@ static void name_step(int dir)
 int om_start(void)
 {
     if (netplay_on()) leave();
-    else if (lobby()) { if (lhost() && !netplay_lobby_go()) snprintf(s_msg, sizeof s_msg, "Your friend is not in the lobby yet."); }
+    else if (lobby()) { if (lhost() && !netplay_lobby_go()) snprintf(s_msg, sizeof s_msg, "Nobody is in the lobby yet."); }
     else start();
     return OM_STAY;
 }
@@ -675,6 +778,7 @@ int om_action(int a)
         }
         if (s_sel == R_ROLE) { s_role ^= 1; put_int("role", s_role); }
         else if (s_sel == R_NAME) name_step(d);
+        else if (s_sel == R_PLAYERS) { s_players = (s_players + d + 2) % 3 + 1; put_int("players", s_players); }
         else if (s_sel == R_ADDR) addr_step(d);
         else if (s_sel == R_PORT) port_set(s_port + d);
         return OM_STAY;
@@ -695,6 +799,7 @@ int om_action(int a)
             return OM_STAY;
         }
         if (s_sel == R_ROLE) { s_role ^= 1; put_int("role", s_role); return OM_STAY; }
+        if (s_sel == R_PLAYERS) { s_players = s_players % 3 + 1; put_int("players", s_players); return OM_STAY; }
         if (s_sel == R_NAME || s_sel == R_ADDR || s_sel == R_PORT) return om_action(OM_DOWN);   /* keyboard: Enter goes on */
         return OM_STAY;
     }
@@ -784,6 +889,7 @@ int om_click(int kind, int id, int right)
     switch (kind) {
     case NUI_HIT_ROW:
         if (lobby() && id == NUI_CHAT_SEND) { s_sel = L_MSG; lobby_send(); return OM_STAY; }
+        if (lobby() && id == NUI_CHAT_PHONE) { phone_toggle(); return OM_STAY; }
         om_set_sel(id);
         return OM_STAY;
     case NUI_HIT_PREV: case NUI_HIT_NEXT:
@@ -811,19 +917,18 @@ static uint32_t om_ms(void)
 
 int om_toast(char *name, size_t nn, char *text, size_t tn)
 {
-    char t[LB_MSG_MAX + 2];
-    unsigned n = netplay_chat_heard(t, sizeof t);
+    char t[LB_MSG_MAX + 2], w[34];
+    unsigned n = netplay_chat_heard(w, sizeof w, t, sizeof t);
     uint32_t now = om_ms();
-    const char *f;
     if (n != s_toast_seen) {
         s_toast_seen = n;
         s_toast_at = now ? now : 1;
         memcpy(s_toast_text, t, sizeof t);
+        memcpy(s_toast_name, w, sizeof w);
     }
     if (!s_toast_at) return 0;
     if (now - s_toast_at > OM_TOAST_MS) { s_toast_at = 0; return 0; }
-    f = netplay_lobby_friend();
-    snprintf(name, nn, "%s", f[0] ? f : "Your friend");
+    snprintf(name, nn, "%s", s_toast_name[0] ? s_toast_name : "Your friend");
     snprintf(text, tn, "%s", s_toast_text);
     return (int)(s_toast_seen & 0x7FFFFFFF);             /* >= 1: a new message, a new number */
 }
@@ -907,7 +1012,14 @@ int om_pad(unsigned b, int lx, int ly, int rx, int ry, int lt, int rt)
     uint32_t now = om_ms();
     double rm;
     (void)rt;
-    if (!s_dial || !lobby()) { s_dial = 0; return 0; }
+    if (!s_dial || !lobby()) {
+        int y = (b & 0x8000) && !(s_pad_y_prev & 0x8000);    /* Y: PHONE */
+        s_pad_y_prev = b;
+        s_dial = 0;
+        if (y && lobby()) { phone_toggle(); return OM_PAD_REDRAW; }
+        return 0;
+    }
+    s_pad_y_prev = b;
     if (s_dial_fresh) {                    /* what is held as it opens (the A that opened it) is not a press */
         s_dial_fresh = 0; s_dial_prev = b; s_dial_lt = lt > 60; s_dial_flick = 1;
         return OM_PAD_USED | OM_PAD_REDRAW;

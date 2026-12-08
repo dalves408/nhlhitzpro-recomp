@@ -856,9 +856,63 @@ static void chat_lines(NuiCanvas *c, const NuiChat *ch, float xl, float xr, floa
             y -= 27;
             continue;
         }
-        h = bubble(c, y, xl, xr, top, l->who == 1, l->text, size, maxw);
-        if (h < 0) break;
+        {   /* another player's name over the bubble (more than one other player) */
+            int named = l->who == 0 && l->name && l->name[0];
+            h = bubble(c, y, xl, xr, top + (named ? 17 : 0), l->who == 1, l->text, size, maxw);
+            if (h < 0) break;
+            if (named) {
+                text(c, xl + 6, y - h - 9, l->name, size - 3.5f, l->color ? l->color : 0x5A626E, NUI_SEMI, 1, AL, 0, xr - xl);
+                h += 17;
+            }
+        }
         y -= h + 7;
+    }
+}
+
+/* The PHONE chip (top right of the chat) and, when open, the card with the QR code over the messages. */
+static void phone_chip(NuiCanvas *c, const NuiChat *ch, NuiHits *hits, float y)
+{
+    float p[72];
+    const float x0 = 712, x1 = 780;
+    rrect_pts(p, x0, y - 8, x1, y + 8, 8);
+    poly(c, p, 36, ch->phone == 2 ? 0x0A84FF : 0xFFFFFF, 255);
+    outline(c, p, 36, 1.4f, 0x0A84FF, 255);
+    rrect(c, x0 + 9, y - 5.5f, x0 + 16, y + 5.5f, 1.5f, ch->phone == 2 ? 0xFFFFFF : 0x0A84FF, 255);
+    rrect(c, x0 + 10.4f, y - 4, x0 + 14.6f, y + 3, 0.5f, ch->phone == 2 ? 0x0A84FF : 0xFFFFFF, 255);
+    text(c, x0 + 21, y, "PHONE", 11, ch->phone == 2 ? 0xFFFFFF : 0x0A84FF, NUI_BOLD, 1, AL, 0, 0);
+    hit(c, hits, NUI_HIT_ROW, NUI_CHAT_PHONE, 0, x0 - 4, y - 11, x1 + 4, y + 11);
+}
+static void phone_card(NuiCanvas *c, const NuiChat *ch, float top)
+{
+    const float x0 = 186, x1 = 774, y0 = top + 4, y1 = 444, qs = y1 - y0 - 20;
+    float tx = x0 + 12, y;
+    rrect(c, x0, y0, x1, y1, 12, 0xD6DBE3, 255);
+    rrect(c, x0 + 1, y0 + 1, x1 - 1, y1 - 1, 11, 0xFFFFFF, 255);
+    if (ch->qr && ch->qr_n > 0) {
+        const int n = ch->qr_n;
+        const float m = qs / (float)(n + 4), qx = x0 + 10 + 2 * m, qy = y0 + 10 + 2 * m;
+        int i, j;
+        for (j = 0; j < n; j++)
+            for (i = 0; i < n; i++)
+                if (ch->qr[j * n + i]) rect(c, qx + i * m, qy + j * m, qx + (i + 1) * m, qy + (j + 1) * m, 0x000000, 255);
+        tx = x0 + 20 + qs + 6;
+    }
+    y = y0 + 26;
+    text(c, tx, y, "Chat on your phone", 19, 0x141820, NUI_BOLD, 1, AL, 0, x1 - tx - 12);
+    y += 26;
+    text(c, tx, y, "Point your phone's camera at the code and", 13.5f, 0x464E5A, NUI_REG, 1, AL, 0, x1 - tx - 12); y += 18;
+    text(c, tx, y, "open the link. The phone must be on this", 13.5f, 0x464E5A, NUI_REG, 1, AL, 0, x1 - tx - 12); y += 18;
+    text(c, tx, y, "PC's Wi-Fi, or the same VPN (Tailscale ...).", 13.5f, 0x464E5A, NUI_REG, 1, AL, 0, x1 - tx - 12); y += 18;
+    text(c, tx, y, "Nothing to install.", 13.5f, 0x464E5A, NUI_REG, 1, AL, 0, x1 - tx - 12); y += 26;
+    if (ch->phone_url && ch->phone_url[0]) {
+        text(c, tx, y, "Or type:", 12.5f, 0x6E7682, NUI_REG, 1, AL, 0, 0); y += 18;
+        rrect(c, tx, y - 11, x1 - 12, y + 11, 5, 0xECEFF4, 255);
+        text(c, tx + 8, y, ch->phone_url, 13, 0x141820, NUI_SEMI, 1, AL, 0, x1 - 12 - tx - 16); y += 28;
+    }
+    if (ch->phone_note && ch->phone_note[0]) {
+        float p[64];
+        if (ch->phone_ok) { circle_pts(p, 24, tx + 5, y, 5); poly(c, p, 24, 0x3DDC84, 255); }
+        text(c, tx + (ch->phone_ok ? 16 : 0), y, ch->phone_note, 13, 0x464E5A, NUI_REG, 1, AL, 0, x1 - tx - 30);
     }
 }
 
@@ -870,14 +924,39 @@ static void page_chat(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
     int msg_row = s->nrows - 1;
     panel(c, 150, 150, 810, 562, 205, 0);
     rrect(c, x0, y0, x1, y1, 16, 0xF4F6FA, 255);
-    text(c, 480, 178, ch->title, 21, 0x141820, NUI_BOLD, 1, AC, 0, x1 - x0 - 40);
-    text(c, 480, 200, ch->status, 14, 0x6E7682, NUI_REG, 1, AC, 0, x1 - x0 - 40);
-    line(c, x0 + 10, 216, x1 - 10, 216, 1.2f, 0xD6DBE3, 255);
-    if (ch->dial) {   /* the dial on the left, the chat beside it */
+    float top = 222;
+    if (ch->nseats > 0) {   /* the players: P1..P4 cards, then the count line */
+        const float cw = 143, gap = 8, cx0 = 480 - (4 * cw + 3 * gap) / 2;
+        int i;
+        for (i = 0; i < (ch->no_open ? ch->nseats : NUI_SEATS); i++) {
+            const NuiSeat *t = &ch->seats[i];
+            float a = cx0 + i * (cw + gap), b = a + cw;
+            int open = i >= ch->nseats || !t->name;
+            char tag[4] = { 'P', (char)('1' + i), 0, 0 };
+            rrect_pts(p, a, 166, b, 202, 8);
+            poly(c, p, 36, open ? 0xE8EBF0 : 0xFFFFFF, 255);
+            outline(c, p, 36, t->you && !open ? 2.f : 1.f, t->you && !open ? 0xFFC428 : 0xD0D5DD, 255);
+            rrect(c, a + 6, 172, a + 34, 196, 6, open ? 0xA0A6B0 : t->color ? t->color : 0x1F5FBF, 255);
+            text(c, a + 20, 184, tag, 13, 0xFFFFFF, NUI_BOLD, 1, AC, 0, 0);
+            text(c, a + 42, 177, open ? "Open" : t->name, 15, open ? 0x8A929E : 0x141820, open ? NUI_REG : NUI_BOLD, 1, AL, 0, cw - 48);
+            text(c, a + 42, 193, open ? "waiting..." : t->sub ? t->sub : "", 12, 0x6E7682, NUI_REG, 1, AL, 0, cw - 48);
+        }
+        text(c, 480, 216, ch->status, 14, 0x6E7682, NUI_REG, 1, AC, 0, ch->phone ? 400 : x1 - x0 - 40);
+        line(c, x0 + 10, 230, x1 - 10, 230, 1.2f, 0xD6DBE3, 255);
+        top = 236;
+        if (ch->phone) phone_chip(c, ch, hits, 216);
+    } else {
+        text(c, 480, 178, ch->title, 21, 0x141820, NUI_BOLD, 1, AC, 0, x1 - x0 - 40);
+        text(c, 480, 200, ch->status, 14, 0x6E7682, NUI_REG, 1, AC, 0, x1 - x0 - 40);
+        line(c, x0 + 10, 216, x1 - 10, 216, 1.2f, 0xD6DBE3, 255);
+        if (ch->phone) phone_chip(c, ch, hits, 189);
+    }
+    if (ch->phone == 2) phone_card(c, ch, top);
+    else if (ch->dial) {   /* the dial on the left, the chat beside it */
         dial(c, ch);
-        line(c, 512, 226, 512, 440, 1.2f, 0xD6DBE3, 255);
-        chat_lines(c, ch, 530, 774, y, 222, 14.5f, 196);
-    } else chat_lines(c, ch, 186, 774, y, 222, 17, 360);
+        line(c, 512, top + 4, 512, 440, 1.2f, 0xD6DBE3, 255);
+        chat_lines(c, ch, 530, 774, y, top, 14.5f, 196);
+    } else chat_lines(c, ch, 186, 774, y, top, 17, 360);
     /* the input: a pill (the game's gold edge when it has the cursor) and the round send button */
     rrect_pts(p, 186, 454, 728, 490, 18);
     poly(c, p, 36, 0xFFFFFF, 255);
