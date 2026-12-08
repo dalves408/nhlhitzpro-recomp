@@ -16,7 +16,7 @@
   <a href="https://decompbuddy.com/games"><img src="https://decompbuddy.com/badge.svg" alt="Listed on Decomp Buddy" height="48"></a>
 </p>
 
-A native Windows and Linux build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. The intro movies, menus, team select and full matches all play, in widescreen, at up to 5x the Xbox's resolution and up to 240 fps, with up to four players on one PC or two players [online](#play-online), Windows and Linux together.
+A native Windows and Linux build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. The intro movies, menus, team select and full matches all play, in widescreen, at up to 5x the Xbox's resolution and up to 240 fps, with up to four players on one PC or [online](#play-online), Windows and Linux together.
 
 > [!IMPORTANT]
 > This project contains **no game content**. You need your own copy of the **NHL Hitz Pro (USA)** Xbox disc.
@@ -42,10 +42,10 @@ Get the files from the [latest release](https://github.com/dalves408/nhlhitzpro-
 
 | | File | What it is |
 |---|---|---|
-| **Windows** | `NHLHitzPro-Setup-1.1.5.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
-| | `NHLHitzPro-v1.1.5-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
-| **Linux** | `NHLHitzPro-1.1.5-x86_64.AppImage` | The whole game in one file, with its own Setup |
-| | `NHLHitzPro-1.1.5-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
+| **Windows** | `NHLHitzPro-Setup-1.1.6.exe` | The installer: picks your disc, copies the game files, optional hi-res textures |
+| | `NHLHitzPro-v1.1.6-Windows-x64.zip` | For [RecompLauncher](https://recomplauncher.com) |
+| **Linux** | `NHLHitzPro-1.1.6-x86_64.AppImage` | The whole game in one file, with its own Setup |
+| | `NHLHitzPro-1.1.6-linux-Linux-x64.tar.gz` | For [RecompLauncher](https://recomplauncher.com) |
 
 The Windows installer is not code-signed, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
@@ -79,7 +79,7 @@ On a laptop with two graphics chips (NVIDIA Optimus, AMD switchable) the Windows
 
 **Windows**
 
-1. Run `NHLHitzPro-Setup-1.1.5.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
+1. Run `NHLHitzPro-Setup-1.1.6.exe` and choose where to install. A fresh install suggests `C:\Games\NHL Hitz Pro`; if the game is already installed, its folder is suggested instead.
 2. When asked, pick your disc image or folder. Setup checks that it is the supported version and copies the game files it needs (about 1.5 GB).
 3. Optionally tick the **hi-res texture pack** task (off by default; see below).
 4. Start **NHL Hitz Pro** from the Start menu.
@@ -131,22 +131,26 @@ Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to qui
 
 ## Play online
 
-From 1.1.5 two players can play each other online, each on their own PC (Windows or Linux, in any mix). Both PCs run the whole game and only the controller presses travel over the network, so each player sees full quality with no stream in between.
+Up to four players can play online, each on their own PC or sharing one (Windows or Linux, in any mix). Both PCs run the whole game and only the controller presses travel over the network, so each player sees full quality with no stream in between. Every PC needs the same version: 1.1.6 for three or four players and the phone chat.
 
-1. Both players install the same version, then press **F1** in the game and open the **ONLINE** tab.
-2. Each types a name. One player chooses **Play as: Host** and **OPEN LOBBY**.
-3. The other chooses **Play as: Join** and **SEARCH FOR HOST**, which looks on the home network and on [Tailscale](https://tailscale.com), [NetBird](https://netbird.io), Radmin VPN and Hamachi networks. You can also type the host's address. Then **JOIN LOBBY**.
-4. In the lobby you can chat (keyboard, or the controller's letter dial). When you're both ready, the host picks **START GAME**.
+1. Everyone installs the same version, then presses **F1** in the game and opens the **ONLINE** tab.
+2. Each PC types a name and sets **Players on this PC** (1 to 3) if friends share its controllers. One player chooses **Play as: Host** and **OPEN LOBBY**.
+3. The others choose **Play as: Join** and **SEARCH FOR HOST**, which looks on the home network and on [Tailscale](https://tailscale.com), [NetBird](https://netbird.io), Radmin VPN and Hamachi networks. You can also type the host's address. Then **JOIN LOBBY**. A lobby holds up to four players; up to three PCs can join one host.
+4. The lobby shows a card for each player. You can chat (keyboard, the controller's letter dial, or your [phone](#chat-from-your-phone)). When everyone is ready, the host picks **START GAME**.
 
-Both games restart into the online game, skip the intro movies and meet at the title screen. The host is player 1 and the guest is player 2. The host's frame rate setting and saves (rosters, created players, records) are used for the match; the guest's own saves are not changed. You can keep chatting from the ONLINE tab during the game, and your friend's messages pop up over the game.
+All games restart into the online game, skip the intro movies and meet at the title screen. The host's players come first (player 1, and 2 if they share the PC), then each PC that joined, in order. The host's frame rate setting and saves (rosters, created players, records) are used for the match; the guests' own saves are not changed. You can keep chatting from the ONLINE tab during the game, and messages pop up over the game with the sender's name.
 
-- **Network:** over the internet, the easiest way is for both of you to join the same free VPN network, such as Tailscale. Otherwise the host's UDP port 47610 (changeable on the tab) must be forwarded in their router. Windows may ask to allow the game through the firewall the first time: allow it.
-- **If the connection drops:** after 3 seconds a screen shows how long you have been waiting; the game picks up again if your friend comes back. If they leave, you can keep playing on your own or quit.
+- **Network:** over the internet, the easiest way is for everyone to join the same free VPN network, such as Tailscale. Otherwise the host's UDP port 47610 (changeable on the tab) must be forwarded in their router. Windows may ask to allow the game through the firewall the first time: allow it.
+- **If the connection drops:** after 3 seconds a screen shows how long you have been waiting; the game picks up again if the player comes back. If a guest leaves a game with more than two PCs, the others play on after 30 seconds; otherwise you can keep playing on your own or quit.
 - F1 and Esc don't pause an online game. **LEAVE ONLINE** on the ONLINE tab goes back to playing offline.
 
-### Streaming (3 or 4 players)
+### Chat from your phone
 
-To play with more friends, one PC can run the game and stream it: each friend watches the stream while their controller joins the game as player 2, 3 or 4. This was tested with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), which are free and need no accounts.
+In the lobby or the online game, press **Y** on the controller or click **PHONE** at the top of the chat. A QR code appears: scan it with your phone's camera and the chat opens in the phone's browser, with no app to install. The phone must be on the same home network as the PC (its Wi-Fi). The link carries a code that only works for that PC, and it keeps working when the lobby turns into the game. Press Y or PHONE again to hide the code.
+
+### Streaming
+
+If a friend can't run the game, one PC can run it and stream it: each friend watches the stream while their controller joins the game as player 2, 3 or 4. This was tested with [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), which are free and need no accounts.
 
 **On the PC that runs the game (the host):**
 
