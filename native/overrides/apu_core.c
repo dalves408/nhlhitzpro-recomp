@@ -955,6 +955,11 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
     if (!(xa2_is_active() && d->pace_stalled))
         apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
 
+    {   /* an online game racing through its startup screens (netplay.c): its sound would pile up in the device
+         * queue and play late, over the title screen */
+        extern int netplay_fast(void);
+        if (netplay_fast()) return;
+    }
     if (xa2_is_active()) {
         if (!d->pace_stalled) {
             int q = hs_poll();
@@ -1201,7 +1206,10 @@ int nhl_apu_lockstep_frame(void)
          * not yet made is made first, then this frame's 25. */
         InterlockedExchange(&s_ls_started, 1);
     }
-    target = InterlockedAdd64(&s_ls_budget, NHL_APU_FRAMES_PER_GAME_FRAME);
+    {   /* a 30 fps online game: each frame is 1/30 s, twice the sound */
+        extern unsigned nhl_ls_frame_hz(void);   /* kernel_hal.c */
+        target = InterlockedAdd64(&s_ls_budget, NHL_APU_FRAMES_PER_GAME_FRAME * (nhl_ls_frame_hz() == 30 ? 2 : 1));
+    }
     s_game_parked = 2;
     qemu_cond_signal(&d->cond);
     while (InterlockedCompareExchange64(&s_ls_done, 0, 0) < target) {

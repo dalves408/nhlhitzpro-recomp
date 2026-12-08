@@ -976,6 +976,8 @@ static int  bridge_handle_is_async(uint32_t token);
 static void   bridge_write_handle(uint32_t handle_va, HANDLE h);
 static HANDLE bridge_take_handle(uint32_t token);
 
+#include "nhl_skip_intros.h"   /* online games: intro movies skipped (open / NtClose) */
+
 static void bridge_NtClose(void)
 {
     uint32_t raw_handle = STACK_ARG(0);
@@ -986,6 +988,7 @@ static void bridge_NtClose(void)
     }
 
     bridge_forget_async_handle(raw_handle);
+    nhl_intro_forget(raw_handle);
     thobj_detach_token(raw_handle);
 
     /* Close real handles but skip fake/synthetic ones */
@@ -3333,11 +3336,24 @@ static void kernel_vblank_raise(void)
 static volatile unsigned s_vblank_hz = 60;
 static volatile int s_vblank_restart;
 
+/* An online game fixes the rate for both PCs (netplay.c): the settings cannot change it then. */
+static volatile int s_vblank_locked;
+
 void xbox_set_vblank_hz(unsigned hz)
 {
+    if (s_vblank_locked) return;
     if (hz < 30) hz = 30;
     if (hz > 1000) hz = 1000;
     if (hz != s_vblank_hz) { s_vblank_hz = hz; s_vblank_restart = 1; }
+}
+
+unsigned xbox_get_vblank_hz(void) { return s_vblank_hz; }
+
+void xbox_lock_vblank_hz(unsigned hz)
+{
+    s_vblank_locked = 0;
+    xbox_set_vblank_hz(hz);
+    s_vblank_locked = 1;
 }
 
 /* The intro movies are paced for 60 Hz: at a higher display rate they stutter. While one is open
@@ -4389,6 +4405,10 @@ static NTSTATUS bridge_create_file_open(
     if (NT_SUCCESS(st)) {
         bridge_write_handle(handle_va, h);
         bridge_write_iostatus(iostatus_va, ios.Status, (uint32_t)ios.Information);
+        if (handle_va && nhl_skip_intro_movie(name.Buffer, name.Length)) {   /* online game: skipped (nhl_skip_intros.h) */
+            nhl_intro_note(BRIDGE_MEM32(handle_va));
+            fprintf(stderr, "  [FILE] %s -> intro movie, skipped with a button press (online game)\n", name.Buffer);
+        }
     } else {
         bridge_write_iostatus(iostatus_va, st, 0);
     }

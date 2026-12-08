@@ -1551,6 +1551,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * The advance now happens after the scan, further down, which is
          * also the only ordering that gives the title real back-pressure. */
         fence_mirrors_tick();
+        {   /* PROJECT OVERRIDE (NHL Hitz Pro): the online connection screen while the game is held (backend_gl.c) */
+            extern void hitz_gl_idle(void) __attribute__((weak));
+            if (hitz_gl_idle) hitz_gl_idle();
+        }
         dsp_ack_tick();
         poke_tick();
         counter_mirrors_tick();

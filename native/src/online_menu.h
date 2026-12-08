@@ -26,6 +26,18 @@ int  om_tick(void);                          /* per frame while shown: 1 when th
 int  om_sel(void);                           /* -1: the player went up to the tab row */
 void om_set_sel(int sel);
 int  om_click(int kind, int id, int right);  /* a NUI_HIT_* on the page; OM_CLOSE: close the menu */
-int  om_start(void);                         /* START ONLINE or LEAVE ONLINE (restarts the game) */
+int  om_start(void);                         /* OPEN/JOIN LOBBY, START GAME in the lobby, or LEAVE ONLINE */
+int  om_chat(void);                          /* the page is the chat (the lobby, or the online game) */
+int  om_typing(void);                       /* the lobby's Message row: every printable character counts */
+void om_poll(void);                          /* every frame, menu shown or not: the lobby's START GAME restarts us */
+/* The chat pop-up over the game: 0 none, else the friend's name and newest message (5 s after it came; not
+ * for messages seen on the chat page). The number changes with each new message. */
+int  om_toast(char *name, size_t nn, char *text, size_t tn);
+/* Controller 1 on the chat page, every frame (XInput layout: d-pad 1 2 4 8, Start 0x10, Back 0x20, LB 0x100,
+ * RB 0x200, A 0x1000, B 0x2000, X 0x4000, Y 0x8000; sticks up positive). While the letter dial is up it takes
+ * the pad: OM_PAD_USED (the menu ignores the pad), | OM_PAD_REDRAW. 0: the dial is down, the menu as usual. */
+enum { OM_PAD_USED = 1, OM_PAD_REDRAW = 2 };
+int  om_pad(unsigned buttons, int lx, int ly, int rx, int ry, int lt, int rt);
+int  om_dial(void);                          /* the letter dial is up */
 
 #endif

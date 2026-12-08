@@ -47,6 +47,27 @@ typedef struct {
     int disabled;
 } NuiRow;
 
+/* The ONLINE tab's lobby: a chat drawn as message bubbles in place of the rows (online_menu.c). */
+typedef struct { int who; const char *text; } NuiChatLine;     /* who: 0 the friend (left), 1 me (right), 2 the lobby */
+typedef struct {
+    const char *title, *status;    /* the header: the friend's name (or "Lobby"), and a line under it */
+    const NuiChatLine *lines;      /* oldest first; the newest that fit are shown */
+    int nlines;
+    const char *input;             /* the message being typed */
+    int input_sel;                 /* the message box has the cursor */
+    int dial;                      /* the pad's letter dial is up (online_menu.c om_pad) */
+    int dial_slice;                /* the slice the left stick points at: -1 none, 0..7 clockwise from the top */
+    int dial_caps;                 /* capitals */
+    const char *words[3];          /* suggestions: the right stick left / up / right takes one */
+    int nwords;
+} NuiChat;
+#define NUI_CHAT_SEND 100          /* NUI_HIT_ROW id of the send button */
+/* The dial's 8 slices, clockwise from the top; in each, the letters of the bottom, right, left and top face
+ * buttons (Xbox A, B, X, Y). */
+extern const char *const NUI_DIAL[8];
+/* The pad whose buttons the menus draw: 0 Xbox, 1 PlayStation, 2 Nintendo (others: Xbox). */
+void nui_pad_style(int style);
+
 #define NUI_KEYS 24            /* the remappable inputs, NHL_KEYMAP_COUNT (nhl_keymap.h) */
 
 typedef struct {
@@ -65,9 +86,15 @@ typedef struct {
     const char *buttons[3];
     int nbuttons;
     int primary;               /* the button drawn in crimson, -1 none */
+    const NuiChat *chat;       /* set: the page is the lobby chat, not rows */
 } NuiSettings;
 
 void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits);
+
+/* The online chat pop-up: a card NUI_TOAST_W x NUI_TOAST_H with the sender's name and the message. */
+#define NUI_TOAST_W 460
+#define NUI_TOAST_H 96
+void nui_toast(NuiCanvas *c, const char *name, const char *msg);
 /* The Esc prompt (NUI_QUIT_W x NUI_QUIT_H, transparent around it). sel: 0 = No, 1 = Yes. */
 void nui_quit(NuiCanvas *c, int sel, NuiHits *hits);
 /* The first-start shader build (NUI_BUILD_W x NUI_BUILD_H, transparent around it). */
@@ -87,6 +114,19 @@ typedef struct {
     long long done, total;         /* NUI_UPD_DOWNLOAD: bytes */
 } NuiUpdate;
 void nui_update(NuiCanvas *c, const NuiUpdate *u, NuiHits *hits);
+
+/* The online connection screen (NUI_NETLOST_W x NUI_NETLOST_H, transparent around it), netplay.c netplay_conn_screen:
+ * the game waiting for the other player (a countdown, rows Keep waiting / Stop waiting) or the other player gone
+ * (rows Keep playing on my own / Quit the game). */
+#define NUI_NETLOST_W 520
+#define NUI_NETLOST_H 380
+enum { NUI_NET_WAITING = 1, NUI_NET_LEFT = 2 };
+typedef struct {
+    int stage, sel;
+    const char *name;              /* the friend's name */
+    int waited, left;              /* NUI_NET_WAITING: seconds */
+} NuiNetLost;
+void nui_netlost(NuiCanvas *c, const NuiNetLost *u, NuiHits *hits);
 
 /* ---- the controls page's keys --------------------------------------------------------------------- */
 extern const int nui_key_order[NUI_KEYS];          /* screen position -> keymap action */

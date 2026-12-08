@@ -38,9 +38,24 @@ def exec_argument(value):
     return value_escape('"' + value.replace('%', '%%') + '"')
 
 
+def system_env():
+    """The environment for the desktop's own tools: without the AppImage's bundled Python, Tk and library path
+    (its python wrapper keeps the caller's LD_LIBRARY_PATH in HITZ_ORIG_LD_LIBRARY_PATH)."""
+    env = os.environ.copy()
+    for name in ('PYTHONHOME', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'TCL_LIBRARY', 'TK_LIBRARY'):
+        env.pop(name, None)
+    if 'HITZ_ORIG_LD_LIBRARY_PATH' in env:
+        original = env.pop('HITZ_ORIG_LD_LIBRARY_PATH')
+        if original:
+            env['LD_LIBRARY_PATH'] = original
+        else:
+            env.pop('LD_LIBRARY_PATH', None)
+    return env
+
+
 def refresh_menu(applications):
     results = []
-    env = os.environ.copy()
+    env = system_env()
     env['XDG_DATA_HOME'] = str(data_home())
     commands = []
     database = shutil.which('update-desktop-database')

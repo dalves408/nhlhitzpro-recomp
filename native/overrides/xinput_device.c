@@ -191,6 +191,17 @@ int hitz_PadPeekNow(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt,
     return pad_peek(port, buttons, lt, rt, lx, ly, rx, ry, 1);
 }
 
+/* The menus draw the buttons of the pad on `port` (sdlpad_style): 0 Xbox, 1 PlayStation, 2 Nintendo; -1 none. */
+int hitz_PadStyle(DWORD port)
+{
+    int st;
+    if (port >= XBOX_MAX_CONTROLLERS || g_state != 2) return -1;
+    if (!TryEnterCriticalSection(&g_lock)) return -2;     /* busy: ask again next frame */
+    st = sdlpad_style((int)port);
+    LeaveCriticalSection(&g_lock);
+    return st;
+}
+
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
     int rc = -1;

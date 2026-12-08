@@ -67,7 +67,11 @@ typedef int SOCKET;
 #define NP_MAXSEND  32
 
 enum { NP_OFF, NP_HOST, NP_JOIN, NP_RECORD, NP_REPLAY };
-enum { T_HELLO = 1, T_HELLO_ACK, T_JOIN, T_WELCOME, T_INPUT, T_BYE, T_SAVE_REQ, T_SAVE_DATA, T_SAVE_DONE, T_FIND = 0x40, T_HERE };
+enum { T_HELLO = 1, T_HELLO_ACK, T_JOIN, T_WELCOME, T_INPUT, T_BYE, T_SAVE_REQ, T_SAVE_DATA, T_SAVE_DONE, T_CHAT, T_CHAT_ACK, T_FIND = 0x40, T_HERE };
+/* the chat during the online game (with the lobby's, at the end of the file) */
+static void gc_init(void);
+static void gc_tick(void);
+static void gc_recv(const uint8_t *b, int n);
 
 int nhl_usb_neutral_pads;        /* overrides/usb_gamepad.c: USB pads report nothing pressed */
 
@@ -105,6 +109,21 @@ static uint32_t s_rep_n;
 typedef struct { uint32_t at, hold; uint16_t dig; uint8_t ana; uint8_t stick; uint8_t pad; } NpStep;
 static NpStep *s_script; static int s_nscript;
 
+static void np_set_hz(unsigned hz);
+extern unsigned xbox_get_vblank_hz(void);          /* kernel_bridge.c */
+static unsigned s_hz = 60;   /* this online game's frame rate (np_set_hz) */
+/* Online games race through the startup screens (the legal text and logos, frames 1 to about 1420 at 60 fps):
+ * both PCs run those frames as fast as they can, with no pacing and no wait for each other's input, every pad
+ * neutral (the intro movies' skip presses come from recomp_manual.c, the same on both). It ends on both PCs at the
+ * same frame, the one after the third intro movie closed (a game event, so the same frame on both), or at a cap. */
+static volatile LONG s_ff;          /* 1 while frame s_frame is one of those */
+static uint32_t s_ff_end, s_ff_t0;  /* the first frame after them; when they began (ms) */
+int netplay_fast(void) { return s_ff; }
+/* The connection screen (netplay_conn_screen): this frame has waited since s_wait_t0 (ms, 0 = not waiting) for the
+ * other player's input; the player's answers arrive in s_ui_more (keep waiting), s_ui_stop (stop waiting) and
+ * s_gone_ack (seen that the friend left: the game goes on, their pads neutral). */
+#define NP_GIVEUP_MS 30000u
+static volatile LONG s_wait_t0, s_wait_end, s_ui_more, s_ui_stop, s_gone_ack;
 static void np_say(const char *fmt, ...)
 {
     va_list ap;
@@ -775,6 +794,7 @@ static DWORD WINAPI np_thread(LPVOID arg)
             }
         }
         if (s_mode == NP_JOIN && s_connected && !s_save_ready && np_ms() - last_sreq >= 40) { last_sreq = np_ms(); sv_request(); }
+        gc_tick();
         if (select((int)s_sock + 1, &rd, NULL, NULL, &tv) <= 0) continue;
         for (;;) {
             struct sockaddr_in from;
@@ -816,13 +836,14 @@ static DWORD WINAPI np_thread(LPVOID arg)
                     s_session = (uint32_t)GetTickCount64() * 2654435761u | 1u;
                     if (!s_seed_set) { s_seed = (uint32_t)(GetTickCount64() * 40503u) ^ 0x9E3779B9u; s_seed_set = 1; }
                     np_prefill();
+                    np_set_hz(xbox_get_vblank_hz() <= 30 ? 30 : 60);
                     np_say("guest %s joined: round trip %d ms, input delay %d frames, session %08x",
                            inet_ntoa(from.sin_addr), s_rtt_ms, s_D, s_session);
                     s_connected_at = np_ms();
                     InterlockedExchange(&s_connected, 1);
                     SetEvent(s_wake);
                 }
-                { uint8_t h[24]; np_hdr(h, T_WELCOME); put32(h + 12, s_seed); h[16] = (uint8_t)s_D; h[17] = (uint8_t)s_remote_mask; np_send(h, 18); }
+                { uint8_t h[24]; np_hdr(h, T_WELCOME); put32(h + 12, s_seed); h[16] = (uint8_t)s_D; h[17] = (uint8_t)s_remote_mask; h[18] = (uint8_t)s_hz; np_send(h, 19); }
                 break;
             case T_WELCOME:
                 if (s_mode != NP_JOIN || n < 18 || s_connected) break;
@@ -831,6 +852,7 @@ static DWORD WINAPI np_thread(LPVOID arg)
                 s_D = b[16];
                 s_local_mask = b[17]; s_remote_mask = 1u;     /* host owns port 1 */
                 np_prefill();
+                np_set_hz(n >= 19 ? b[18] : 60);
                 np_say("joined: round trip %d ms, input delay %d frames, session %08x", s_rtt_ms, s_D, s_session);
                 s_connected_at = np_ms();
                 InterlockedExchange(&s_connected, 1);
@@ -839,6 +861,13 @@ static DWORD WINAPI np_thread(LPVOID arg)
                 break;
             case T_INPUT:
                 if (!s_connected || get32(b + 8) != s_session) break;
+                if (from.sin_addr.s_addr != s_peer.sin_addr.s_addr || from.sin_port != s_peer.sin_port) {
+                    /* back from a new address (Wi-Fi came back, the router gave a new port): answer there now */
+                    char was[64], now[64];
+                    inet_ntop(AF_INET, &s_peer.sin_addr, was, sizeof was); inet_ntop(AF_INET, &from.sin_addr, now, sizeof now);
+                    np_say("the other player is back from %s:%u (was %s:%u)", now, ntohs(from.sin_port), was, ntohs(s_peer.sin_port));
+                    s_peer = from;
+                }
                 if (s_mode == NP_HOST && !s_save_ready) { InterlockedExchange(&s_save_ready, 1); SetEvent(s_wake); }   /* it plays: it has them */
                 np_got_input(b, n);
                 break;
@@ -867,8 +896,11 @@ static DWORD WINAPI np_thread(LPVOID arg)
                 InterlockedExchange(&s_save_ready, 1);
                 SetEvent(s_wake);
                 break;
+            case T_CHAT: case T_CHAT_ACK:
+                gc_recv(b, n);
+                break;
             case T_BYE:
-                if (s_connected && get32(b + 8) == s_session) {
+                if (s_connected && get32(b + 8) == s_session && !s_gone) {
                     np_say("the other player left");
                     InterlockedExchange(&s_gone, 1);
                     SetEvent(s_wake);
@@ -1075,6 +1107,7 @@ void netplay_init(void)
             }
         }
         { int big = 1 << 20; setsockopt(s_sock, SOL_SOCKET, SO_RCVBUF, (const char *)&big, sizeof big); }
+        gc_init();
         CreateThread(NULL, 0, np_thread, NULL, 0, NULL);
     }
 }
@@ -1115,6 +1148,13 @@ void netplay_before_frame(uint32_t f)
             }
         }
     }
+    if (s_mode == NP_HOST || s_mode == NP_JOIN) {
+        extern volatile LONG nhl_intros_closed;   /* nhl_skip_intros.h */
+        int ff = !s_ff_end && nhl_intros_closed < 3 && f < (s_hz == 30 ? 1500u : 3000u);
+        if (ff && f == 1) { s_ff_t0 = np_ms(); np_say("racing through the startup screens"); }
+        if (!ff && !s_ff_end) { s_ff_end = f; np_say("startup screens done at frame %u in %u ms", f, np_ms() - s_ff_t0); }
+        InterlockedExchange(&s_ff, ff);
+    }
     EnterCriticalSection(&s_lock);
     s_frame = f;
     if (s_mode == NP_REPLAY) {
@@ -1138,9 +1178,25 @@ void netplay_before_frame(uint32_t f)
     }
     LeaveCriticalSection(&s_lock);
     if (s_mode == NP_RECORD) { np_log_frame(f); return; }
+    if (s_ff) {   /* startup screens: every pad neutral, so no need to wait for the other PC's input */
+        static uint32_t last_ff_send;
+        EnterCriticalSection(&s_lock);
+        for (p = 0; p < NP_PORTS; p++)
+            if ((s_remote_mask & (1u << p)) && s_tag[f % NP_RING][p] != f) { memset(s_in[f % NP_RING][p], 0, NP_PAD); s_tag[f % NP_RING][p] = f; }
+        LeaveCriticalSection(&s_lock);
+        if (np_ms() - last_ff_send >= 8) { np_send_input(); last_ff_send = np_ms(); }
+        np_log_frame(f);
+        return;
+    }
 
     np_send_input();
     t0 = last_send = np_ms();
+    {   /* gives up after NP_GIVEUP_MS without input (a minute more just after the startup race: the other PC may
+         * still be in it); "keep waiting" on the connection screen starts the count again */
+        uint32_t limit = f < s_ff_end + 600u ? NP_GIVEUP_MS + 60000u : NP_GIVEUP_MS;
+        InterlockedExchange(&s_wait_end, (LONG)(t0 + limit));
+    }
+    InterlockedExchange(&s_ui_more, 0); InterlockedExchange(&s_ui_stop, 0);
     for (;;) {
         int all = 1;
         EnterCriticalSection(&s_lock);
@@ -1156,12 +1212,30 @@ void netplay_before_frame(uint32_t f)
         WaitForSingleObject(s_wake, 4);
         if (np_ms() - last_send >= 16) { np_send_input(); last_send = np_ms(); }
         if (!said && np_ms() - t0 > 500) { said = 1; np_say("waiting for the other player at frame %u", f); }
-        if (np_ms() - t0 > 10000) {
-            np_say("no input from the other player for 10 s: session over");
+        if (!s_wait_t0 && np_ms() - t0 > 3000) InterlockedExchange(&s_wait_t0, (LONG)(t0 | 1u));   /* the screen comes up */
+        if (InterlockedExchange(&s_ui_more, 0)) {
+            InterlockedExchange(&s_wait_end, (LONG)(np_ms() + NP_GIVEUP_MS));
+            np_say("keep waiting: %u s more", NP_GIVEUP_MS / 1000);
+        }
+        if (InterlockedExchange(&s_ui_stop, 0) && !s_gone) {
+            uint8_t h[12]; int i;
+            np_say("stopped waiting after %u s: session over", (np_ms() - t0) / 1000);
+            np_hdr(h, T_BYE);
+            for (i = 0; i < 3; i++) np_send(h, 12);
+            InterlockedExchange(&s_gone, 1);
+        } else if (!s_gone && (int32_t)(np_ms() - (uint32_t)s_wait_end) > 0) {
+            np_say("no input from the other player for %u s: session over", (np_ms() - t0) / 1000);
             InterlockedExchange(&s_gone, 1);
         }
     }
+    InterlockedExchange(&s_wait_t0, 0);
     if (said) np_say("going again at frame %u after %u ms", f, np_ms() - t0);
+    /* The friend left: the game holds here, under the screen that says so, until the player has seen it. */
+    if (s_gone && !s_gone_ack) {
+        np_say("the friend left: holding at frame %u for the player", f);
+        while (!s_gone_ack) WaitForSingleObject(s_wake, 50);
+        np_say("playing on alone from frame %u", f);
+    }
     if (f % 3600 == 0)
         np_say("frame %u: %u hashes compared, %u blips, %s", f, s_compared, s_blips, s_desync ? "OUT OF SYNC" : "in sync");
     np_log_frame(f);
@@ -1190,15 +1264,40 @@ void netplay_after_frame(uint32_t f, uint64_t hash)
 
 /* XInputGetState for game port `port` during frame s_frame: 1 and the 18
  * gamepad bytes when netplay decides this port's input. */
+/* The game ports in use (a bit each), 0 when not online. */
+unsigned netplay_ports(void) { return netplay_on() ? (s_local_mask | s_remote_mask) : 0; }
+
+/* The game's frame rate in this online game: the host's, 30 when it plays at 30 fps, else 60. Both PCs run the
+ * lockstep clock, the display rate the game sees and the renderer's frame cap at it (the guest's own setting is
+ * set aside until it leaves). Without this a 30 fps host ran the game at half speed. */
+extern void nhl_ls_set_frame_hz(unsigned hz);      /* kernel_hal.c */
+extern void xbox_lock_vblank_hz(unsigned hz);
+void (*netplay_hz_hook)(unsigned hz);              /* backend_gl.c: its own frame cap */
+static void np_set_hz(unsigned hz)
+{
+    s_hz = hz == 30 ? 30 : 60;
+    nhl_ls_set_frame_hz(s_hz);
+    xbox_lock_vblank_hz(s_hz);
+    if (netplay_hz_hook) netplay_hz_hook(s_hz);
+    np_say("playing at %u fps (the host's setting)", s_hz);
+}
+
 int netplay_pad(unsigned port, uint8_t *g, uint32_t *packet)
 {
+    /* XInput's packet number moves only when the pad's state changes, and the game reads a new number as new
+     * input: a number that moved every frame made a held button act like the same button pressed again and
+     * again. Both PCs see the same inputs in the same order, so the counters stay the same on both. */
+    static uint8_t last[NP_PORTS][NP_PAD];
+    static uint32_t pkt[NP_PORTS];
     if (!netplay_on() || port >= NP_PORTS) return 0;
-    if (!((s_local_mask | s_remote_mask) & (1u << port))) { memset(g, 0, NP_PAD); *packet = s_frame; return 1; }
+    if (!((s_local_mask | s_remote_mask) & (1u << port))) { memset(g, 0, NP_PAD); *packet = 0; return 1; }
     EnterCriticalSection(&s_lock);
-    if (s_tag[s_frame % NP_RING][port] == s_frame) memcpy(g, s_in[s_frame % NP_RING][port], NP_PAD);
+    if (s_ff) memset(g, 0, NP_PAD);
+    else if (s_tag[s_frame % NP_RING][port] == s_frame) memcpy(g, s_in[s_frame % NP_RING][port], NP_PAD);
     else memset(g, 0, NP_PAD);
     LeaveCriticalSection(&s_lock);
-    *packet = s_frame;
+    if (memcmp(g, last[port], NP_PAD)) { memcpy(last[port], g, NP_PAD); pkt[port]++; }
+    *packet = pkt[port];
     return 1;
 }
 
@@ -1218,8 +1317,10 @@ void netplay_shutdown(void)
  * Runs in a game that is not online yet. A FIND packet goes to the online
  * port of: every local network's broadcast address and 255.255.255.255;
  * every address of a small network (up to 1024 addresses: VPNs such as
- * ZeroTier or Hamachi often drop broadcasts); and every Tailscale peer
- * ("tailscale status", when Tailscale is installed). A hosting game answers
+ * ZeroTier often drop broadcasts); on big networks (Radmin VPN, Hamachi)
+ * every address already in this PC's ARP table; and every Tailscale and
+ * NetBird peer ("tailscale status", "netbird status --detail", when
+ * installed). A hosting game answers
  * HERE with its build, whether it already has a guest, and its PC's name.
  * Three rounds, about two seconds in all. */
 #define NP_FIND_MAX 8
@@ -1231,17 +1332,94 @@ static volatile LONG s_find_state;                 /* 0 idle, 1 searching, 2 don
 static uint32_t *s_ft; static int s_nft;
 
 static int np_is_tailscale(uint32_t a) { return (a >> 22) == (100u << 2 | 1u); }
+/* A home-network address (192.168/16, 172.16/12, 10/8): for the same PC it beats a VPN one (Tailscale 100.64/10,
+ * Radmin 26/8, Hamachi 25/8). */
+static int np_is_home(uint32_t a)
+{
+    return (a >> 16) == (192u << 8 | 168u) || (a >> 20) == (172u << 4 | 1u) || (a >> 24) == 10u;
+}
 static void np_ft_add(uint32_t ip) { if (s_nft < NP_FIND_TARGETS) s_ft[s_nft++] = ip; }
 
-/* A local network: its broadcast address, and every address in it when it is small. */
+/* This PC's local networks: np_ft_net sends to each one's broadcast address and notes the network;
+ * np_ft_neighbours then asks the PCs already met on them, and np_ft_sweep, last, every address of a small one. */
+#define NP_NETS 16
+static uint32_t s_lnet[NP_NETS], s_lmask[NP_NETS], s_lself[NP_NETS];
+static int s_nlnet;
+
 static void np_ft_net(uint32_t addr, uint32_t mask)
 {
-    uint32_t net = addr & mask, bc = net | ~mask, h;
+    uint32_t net = addr & mask, bc = net | ~mask;
     if ((addr >> 24) == 127u || (addr >> 16) == (169u << 8 | 254u) || !addr) return;
     if (mask == 0xFFFFFFFFu) return;
     np_ft_add(bc);
-    if (~mask < 1024u)
-        for (h = net + 1; h < bc; h++) if (h != addr) np_ft_add(h);
+    if (s_nlnet < NP_NETS) { s_lnet[s_nlnet] = net; s_lmask[s_nlnet] = mask; s_lself[s_nlnet] = addr; s_nlnet++; }
+}
+
+/* Every address of each small network (up to 1024): VPNs such as ZeroTier may drop broadcasts. Sent last: on Linux
+ * a packet to an address with no PC behind it waits for its ARP answer, so this part is slow. */
+static void np_ft_sweep(void)
+{
+    int i;
+    uint32_t h;
+    for (i = 0; i < s_nlnet; i++)
+        if (~s_lmask[i] < 1024u)
+            for (h = s_lnet[i] + 1; h < (s_lnet[i] | ~s_lmask[i]); h++) if (h != s_lself[i]) np_ft_add(h);
+}
+
+static void np_ft_neighbour(uint32_t ip)
+{
+    int i;
+    if ((ip & 0xFFu) == 0xFFu || (ip >> 28) == 0xEu) return;     /* broadcast / multicast entries */
+    for (i = 0; i < s_nlnet; i++)
+        if ((ip & s_lmask[i]) == s_lnet[i] && ip != s_lself[i] && ip != (s_lnet[i] | ~s_lmask[i])) {
+            np_ft_add(ip);
+            return;
+        }
+}
+
+/* Every PC this one has already met on its local networks (its ARP table), asked first. On big virtual networks
+ * (Radmin VPN 26.x.x.x/8, Hamachi 25.x.x.x/8: virtual network cards, so friends' PCs show up there) it is the
+ * backup in case the broadcast is dropped; neither program has a command that lists peers. Only complete entries:
+ * a sweep leaves hundreds of failed ones behind. */
+static void np_ft_neighbours(void)
+{
+    if (!s_nlnet) return;
+#ifdef _WIN32
+    {
+        typedef DWORD (WINAPI *GetIpNetTableFn)(void *, ULONG *, BOOL);
+        typedef struct { DWORD idx, physlen; BYTE phys[8]; DWORD addr, type; } NpArpRow;   /* MIB_IPNETROW */
+        HMODULE m = LoadLibraryA("iphlpapi.dll");
+        GetIpNetTableFn get = m ? (GetIpNetTableFn)(void *)GetProcAddress(m, "GetIpNetTable") : NULL;
+        ULONG size = 0;
+        uint8_t *t = NULL;
+        if (get && get(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER && size && (t = (uint8_t *)malloc(size + 1024))) {
+            size += 1024;
+            if (get(t, &size, FALSE) == NO_ERROR) {
+                DWORD n = *(DWORD *)t, i;
+                const NpArpRow *r = (const NpArpRow *)(t + sizeof(DWORD));
+                for (i = 0; i < n; i++) {                   /* 3 dynamic, 4 static, with a hardware address */
+                    int mac = 0; DWORD k;
+                    for (k = 0; k < r[i].physlen && k < 8; k++) mac |= r[i].phys[k];
+                    if ((r[i].type == 3 || r[i].type == 4) && mac) np_ft_neighbour(ntohl(r[i].addr));
+                }
+            }
+            free(t);
+        }
+        if (m) FreeLibrary(m);
+    }
+#else
+    {
+        FILE *f = fopen("/proc/net/arp", "r");
+        char l[256];
+        unsigned a, b, c, d, hw, flags;
+        if (!f) return;
+        while (fgets(l, sizeof l, f))                     /* "IP  HW-type  Flags ...": flag 0x2 = complete */
+            if (sscanf(l, "%u.%u.%u.%u %x %x", &a, &b, &c, &d, &hw, &flags) == 6 && a < 256 && b < 256 && c < 256 &&
+                d < 256 && (flags & 0x2))
+                np_ft_neighbour(a << 24 | b << 16 | c << 8 | d);
+        fclose(f);
+    }
+#endif
 }
 
 static void np_ft_tailscale_line(const char *l)
@@ -1255,25 +1433,37 @@ static void np_ft_tailscale_line(const char *l)
     }
 }
 
-static void np_ft_tailscale(void)
+/* NetBird (`netbird status --detail`): every peer's "NetBird IP: a.b.c.d" line, and this PC's own
+ * ("NetBird IP: a.b.c.d/16", harmless: the search ignores no answer). Its network is too big to ask address by
+ * address and carries no broadcasts, so, as with Tailscale, the peers come from the program itself. */
+static void np_ft_netbird_line(const char *l)
+{
+    unsigned a, b, c, d;
+    const char *k = strstr(l, "NetBird IP:");
+    if (!k || sscanf(k + 11, " %u.%u.%u.%u", &a, &b, &c, &d) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return;
+    if (a == 127 || a == 0) return;
+    np_ft_add(a << 24 | b << 16 | c << 8 | d);
+}
+
+/* Run a VPN's own program (hidden, at most 3 s) and hand each line of what it prints to `line`. exe: its name
+ * (found on PATH); dir: its folder under Program Files on Windows, tried next. */
+static void np_ft_ask(const char *exe, const char *dir, const char *args, void (*line)(const char *))
 {
     char buf[32768];
     size_t len = 0;
     char *l, *nl;
 #ifdef _WIN32
-    static const char *const cmds[] = { "tailscale.exe status", NULL };
-    char alt[MAX_PATH + 40];
+    char cmd[MAX_PATH + 80];
     const char *pf = getenv("ProgramFiles");
     int k;
-    snprintf(alt, sizeof alt, "\"%s\\Tailscale\\tailscale.exe\" status", pf ? pf : "C:\\Program Files");
     for (k = 0; k < 2 && !len; k++) {
         SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
         HANDLE rd, wr;
         STARTUPINFOA si;
         PROCESS_INFORMATION pi;
-        char cmd[MAX_PATH + 60];
         DWORD t0 = GetTickCount();
-        snprintf(cmd, sizeof cmd, "%s", k == 0 ? cmds[0] : alt);
+        if (k == 0) snprintf(cmd, sizeof cmd, "%s.exe %s", exe, args);
+        else snprintf(cmd, sizeof cmd, "\"%s\\%s\\%s.exe\" %s", pf ? pf : "C:\\Program Files", dir, exe, args);
         if (!CreatePipe(&rd, &wr, &sa, 0)) return;
         SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
         memset(&si, 0, sizeof si); si.cb = sizeof si;
@@ -1298,7 +1488,11 @@ static void np_ft_tailscale(void)
         CloseHandle(rd); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     }
 #else
-    FILE *p = popen("timeout 3 tailscale status 2>/dev/null", "r");
+    char cmd[256];
+    FILE *p;
+    (void)dir;
+    snprintf(cmd, sizeof cmd, "timeout 3 %s %s 2>/dev/null", exe, args);
+    p = popen(cmd, "r");
     if (!p) return;
     len = fread(buf, 1, sizeof buf - 1, p);
     pclose(p);
@@ -1307,9 +1501,12 @@ static void np_ft_tailscale(void)
     for (l = buf; l && *l; l = nl) {
         nl = strchr(l, '\n');
         if (nl) *nl++ = 0;
-        np_ft_tailscale_line(l);
+        line(l);
     }
 }
+
+static void np_ft_tailscale(void) { np_ft_ask("tailscale", "Tailscale", "status", np_ft_tailscale_line); }
+static void np_ft_netbird(void) { np_ft_ask("netbird", "Netbird", "status --detail", np_ft_netbird_line); }
 
 static void np_ft_local(SOCKET s)
 {
@@ -1343,7 +1540,7 @@ static void np_found(uint32_t ip, const uint8_t *b, int n)
     for (i = 0; i < s_nfound; i++) {
         if (s_found[i].ip == ip) return;
         if (name[0] && !strcmp(s_found[i].name, name)) {         /* the same PC on two networks: the LAN one is quicker */
-            if (np_is_tailscale(s_found[i].ip) && !np_is_tailscale(ip)) s_found[i].ip = ip;
+            if (!np_is_home(s_found[i].ip) && np_is_home(ip)) s_found[i].ip = ip;
             return;
         }
     }
@@ -1355,62 +1552,105 @@ static void np_found(uint32_t ip, const uint8_t *b, int n)
     s_nfound++;
 }
 
+/* Read every answer waiting on the (non-blocking) search socket. */
+static void np_find_drain(SOCKET s)
+{
+    uint8_t b[256];
+    for (;;) {
+        struct sockaddr_in from;
+#ifdef _WIN32
+        int fl = sizeof from;
+#else
+        socklen_t fl = sizeof from;
+#endif
+        int n = recvfrom(s, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+        if (n < 0) {
+#ifdef _WIN32
+            if (WSAGetLastError() == WSAECONNRESET) continue;     /* an earlier packet's "port unreachable" */
+#endif
+            return;
+        }
+        if (n >= 12 && get32(b) == NP_MAGIC && b[5] == NP_VERSION) np_found(ntohl(from.sin_addr.s_addr), b, n);
+    }
+}
+
+/* Wait up to `ms` for the socket to become readable (`rd`) or writable; answers are read as they come. */
+static void np_find_wait(SOCKET s, int ms, int want_write)
+{
+    fd_set rd, wr;
+    struct timeval tv;
+    tv.tv_sec = 0; tv.tv_usec = ms * 1000;
+    FD_ZERO(&rd); FD_SET(s, &rd);
+    FD_ZERO(&wr); if (want_write) FD_SET(s, &wr);
+    if (select((int)s + 1, &rd, want_write ? &wr : NULL, NULL, &tv) > 0 && FD_ISSET(s, &rd)) np_find_drain(s);
+}
+
 static DWORD WINAPI np_find_thread(LPVOID arg)
 {
     SOCKET s;
     struct sockaddr_in a;
-    uint8_t pk[20], b[256];
-    int on = 1, round, i;
+    uint8_t pk[20];
+    int on = 1, round, i, sent = 0;
+#ifdef _WIN32
+    u_long nb = 1;
+#else
+    int nb = 1;
+#endif
     (void)arg;
-    s_nfound = 0; s_nft = 0;
+    s_nfound = 0; s_nft = 0; s_nlnet = 0;
     s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) { InterlockedExchange(&s_find_state, 2); return 0; }
     memset(&a, 0, sizeof a); a.sin_family = AF_INET;
     bind(s, (struct sockaddr *)&a, sizeof a);
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+    /* Never wait on a send: on Linux a packet to an address with no PC behind it is held until its ARP request
+     * fails, and a sweep of a home network fills the socket's buffer with them (sends then blocked for seconds and
+     * the answers went unread). */
+#ifdef _WIN32
+    ioctlsocket(s, FIONBIO, &nb);
+#else
+    ioctl(s, FIONBIO, &nb);
+#endif
     if (!s_ft) s_ft = (uint32_t *)malloc(NP_FIND_TARGETS * sizeof *s_ft);
-    if (s_ft) {
+    if (s_ft) {                                    /* the likely places first, the address-by-address sweep last */
         np_ft_add(0xFFFFFFFFu);
         np_ft_local(s);
+        np_ft_neighbours();
         np_ft_tailscale();
+        np_ft_netbird();
         {   /* developer switch: one more address to ask (a host bound to 127.0.0.1 on this PC) */
             const char *x = getenv("NHL_NETPLAY_FIND_ALSO");
             struct in_addr ia;
             if (x && inet_pton(AF_INET, x, &ia) == 1) np_ft_add(ntohl(ia.s_addr));
         }
+        np_ft_sweep();
     }
     put32(pk, NP_MAGIC); pk[4] = T_FIND; pk[5] = NP_VERSION; pk[6] = pk[7] = 0; put32(pk + 8, 0); put64(pk + 12, np_build_id());
     for (round = 0; round < 3; round++) {
         uint32_t t0 = np_ms();
         for (i = 0; i < s_nft; i++) {
             struct sockaddr_in to;
+            int r;
             memset(&to, 0, sizeof to);
             to.sin_family = AF_INET; to.sin_port = htons((unsigned short)s_find_port); to.sin_addr.s_addr = htonl(s_ft[i]);
-            sendto(s, (const char *)pk, 20, 0, (struct sockaddr *)&to, sizeof to);
-        }
-        while (np_ms() - t0 < 650) {
-            fd_set rd;
-            struct timeval tv = {0, 50000};
-            FD_ZERO(&rd); FD_SET(s, &rd);
-            if (select((int)s + 1, &rd, NULL, NULL, &tv) <= 0) continue;
-            {
-                struct sockaddr_in from;
-#ifdef _WIN32
-                int fl = sizeof from;
-#else
-                socklen_t fl = sizeof from;
-#endif
-                int n = recvfrom(s, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
-                if (n >= 12 && get32(b) == NP_MAGIC && b[5] == NP_VERSION) np_found(ntohl(from.sin_addr.s_addr), b, n);
+            r = sendto(s, (const char *)pk, 20, 0, (struct sockaddr *)&to, sizeof to);
+            if (r < 0) {                           /* buffer full: wait a little for room, then once more */
+                if (np_ms() - t0 > 1500) break;    /* this round's sending time is up: skip the rest of the sweep */
+                np_find_wait(s, 20, 1);
+                r = sendto(s, (const char *)pk, 20, 0, (struct sockaddr *)&to, sizeof to);
             }
+            if (r >= 0 && round == 0) sent++;
+            if ((i & 63) == 63) np_find_drain(s);
         }
+        t0 = np_ms();                              /* answers get their full time after the last send */
+        while (np_ms() - t0 < 650) np_find_wait(s, 50, 0);
     }
 #ifdef _WIN32
     closesocket(s);
 #else
     close(s);
 #endif
-    np_say("search: asked %d addresses, %d host(s) answered", s_nft, s_nfound);
+    np_say("search: asked %d addresses (%d sent), %d host(s) answered", s_nft, sent, s_nfound);
     InterlockedExchange(&s_find_state, 2);
     return 0;
 }
@@ -1442,7 +1682,7 @@ int netplay_find_result(char *addr, size_t an, char *msg, size_t mn)
         uint32_t ip = s_found[pick].ip;
         snprintf(addr, an, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255u, (ip >> 8) & 255u, ip & 255u);
         if (usable > 1) snprintf(msg, mn, "Found %d hosts - picked %s. Search again or type another", usable, s_found[pick].name[0] ? s_found[pick].name : addr);
-        else snprintf(msg, mn, "Found %s - press START ONLINE", s_found[pick].name[0] ? s_found[pick].name : addr);
+        else snprintf(msg, mn, "Found %s - press JOIN LOBBY", s_found[pick].name[0] ? s_found[pick].name : addr);
     } else if (s_nfound && s_found[0].other_build)
         snprintf(msg, mn, "Found %s, but it runs another version of the game", s_found[0].name[0] ? s_found[0].name : "a host");
     else if (s_nfound)
@@ -1450,4 +1690,549 @@ int netplay_find_result(char *addr, size_t an, char *msg, size_t mn)
     else
         snprintf(msg, mn, "No host found. Is your friend hosting? You can type the address");
     return 2;
+}
+
+/* ── the lobby (F1 ONLINE tab: OPEN LOBBY / JOIN LOBBY) ───────────
+ * Before an online game both games keep running offline while the players
+ * meet here. The host's lobby listens on the online port (and answers SEARCH
+ * FOR HOST); the guest knocks until the host lets it in; then both can chat.
+ * No time limit: the lobby stays open until a player leaves it.
+ * START GAME (host only) sends GO; the guest answers GOACK and restarts as
+ * join, the host restarts as host when the answer arrives, and both meet at
+ * frame 1 as before. Chat lines go one at a time, resent until acknowledged,
+ * so none is lost or doubled. Either side gone for 6 s: the other is told. */
+enum { T_LB_KNOCK = 0x50, T_LB_WELCOME, T_LB_NO, T_LB_PING, T_LB_CHAT, T_LB_ACK, T_LB_GO, T_LB_GOACK, T_LB_BYE };
+enum { NP_LB_OFF, NP_LB_WAITING, NP_LB_TOGETHER, NP_LB_GO, NP_LB_CLOSED };
+#define LB_CHAT_MAX 60
+#define LB_LINES    32
+#define LB_OUTQ     16
+typedef struct { int who; char text[LB_CHAT_MAX + 1]; } LbLine;   /* who: 0 friend, 1 me, 2 the lobby */
+static SOCKET s_lb_sock = INVALID_SOCKET;
+static CRITICAL_SECTION s_lb_lock;
+static int s_lb_lock_ready;
+static volatile LONG s_lb_state, s_lb_stop, s_lb_done, s_lb_rev;
+static int s_lb_host, s_lb_port, s_lb_bound;
+static struct sockaddr_in s_lb_peer;
+static int s_lb_have_peer;
+static char s_lb_me[33], s_lb_peer_name[33], s_lb_target[64];
+static uint32_t s_lb_id, s_lb_heard, s_lb_since, s_lb_rtt, s_lb_go_at;
+static int s_lb_going;
+static LbLine s_lb_lines[LB_LINES];
+static unsigned s_lb_nlines;                       /* lines ever added; the newest LB_LINES are kept */
+static char s_lb_out[LB_OUTQ][LB_CHAT_MAX + 1];
+static unsigned s_lb_out_head, s_lb_out_n;
+static uint32_t s_lb_out_seq, s_lb_in_seq;         /* seq of s_lb_out[head]; last one taken from the friend */
+static char s_lb_note[96];
+static unsigned s_lb_heard_n;                      /* the friend's messages ever taken (the pop-up) */
+static char s_lb_heard_text[LB_CHAT_MAX + 1];
+static int s_gc_on;                                /* the online game: chat on the game's socket */
+static uint32_t s_gc_last;
+
+static void lb_close_sock(SOCKET s)
+{
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+}
+
+/* under s_lb_lock */
+static void lb_line(int who, const char *fmt, ...)
+{
+    LbLine *l = &s_lb_lines[s_lb_nlines % LB_LINES];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(l->text, sizeof l->text, fmt, ap);
+    va_end(ap);
+    l->who = who;
+    if (who == 0) { memcpy(s_lb_heard_text, l->text, sizeof s_lb_heard_text); s_lb_heard_n++; }
+    s_lb_nlines++;
+    InterlockedIncrement(&s_lb_rev);
+}
+
+static void lb_send(int type, const uint8_t *body, int n)
+{
+    uint8_t b[128];
+    if (!s_lb_have_peer || n > (int)sizeof b - 12) return;
+    memset(b, 0, 12);
+    put32(b, NP_MAGIC); b[4] = (uint8_t)type; b[5] = NP_VERSION; put32(b + 8, s_lb_id);
+    if (n) memcpy(b + 12, body, (size_t)n);
+    sendto(s_lb_sock, (const char *)b, 12 + n, 0, (const struct sockaddr *)&s_lb_peer, sizeof s_lb_peer);
+}
+
+static int lb_from_peer(const struct sockaddr_in *f)
+{
+    return s_lb_have_peer && f->sin_addr.s_addr == s_lb_peer.sin_addr.s_addr && f->sin_port == s_lb_peer.sin_port;
+}
+
+/* under s_lb_lock: a new friend (host) or the host let us in (guest) */
+static void lb_together(const struct sockaddr_in *from, const char *name, uint32_t id)
+{
+    s_lb_peer = *from; s_lb_have_peer = 1;
+    snprintf(s_lb_peer_name, sizeof s_lb_peer_name, "%s", name[0] ? name : "Your friend");
+    {   char *q; for (q = s_lb_peer_name; *q; q++) if ((unsigned char)*q < 32 || (unsigned char)*q > 126) *q = '?'; }
+    s_lb_id = id;
+    s_lb_out_head = s_lb_out_n = 0; s_lb_out_seq = 1; s_lb_in_seq = 0;
+    s_lb_heard = np_ms(); s_lb_note[0] = 0; s_lb_going = 0;
+    InterlockedExchange(&s_lb_state, NP_LB_TOGETHER);
+    lb_line(2, s_lb_host ? "%s joined the lobby" : "You are in %s's lobby", s_lb_peer_name);
+    np_say("lobby: with %s (%s:%d)", s_lb_peer_name, inet_ntoa(from->sin_addr), ntohs(from->sin_port));
+}
+
+/* under s_lb_lock: the friend left or went quiet */
+static void lb_lost(const char *why)
+{
+    if (s_lb_state != NP_LB_TOGETHER) return;
+    lb_line(2, "%s %s", s_lb_peer_name, why);
+    np_say("lobby: %s %s", s_lb_peer_name, why);
+    s_lb_going = 0;
+    if (s_lb_host) { s_lb_have_peer = 0; InterlockedExchange(&s_lb_state, NP_LB_WAITING); }
+    else { snprintf(s_lb_note, sizeof s_lb_note, "%s %s", s_lb_peer_name, why); InterlockedExchange(&s_lb_state, NP_LB_CLOSED); }
+}
+
+static DWORD WINAPI np_lobby_thread(LPVOID arg)
+{
+    uint8_t b[256];
+    uint32_t last_knock = 0, last_ping = 0, last_chat = 0, last_go = 0;
+    (void)arg;
+    while (!s_lb_stop) {
+        uint32_t now = np_ms();
+        fd_set rd;
+        struct timeval tv = {0, 30000};
+        EnterCriticalSection(&s_lb_lock);
+        if (!s_lb_host && s_lb_state == NP_LB_WAITING && now - last_knock >= 300) {
+            uint8_t k[40];
+            memset(k, 0, sizeof k);
+            put64(k, np_build_id()); memcpy(k + 8, s_lb_me, 32);
+            lb_send(T_LB_KNOCK, k, 40);
+            last_knock = now;
+        }
+        if (s_lb_state == NP_LB_TOGETHER) {
+            if (now - last_ping >= 500) { uint8_t p[5]; put32(p, now); p[4] = 0; lb_send(T_LB_PING, p, 5); last_ping = now; }
+            if (s_lb_out_n && now - last_chat >= 250) {
+                const char *t = s_lb_out[s_lb_out_head];
+                uint8_t c[4 + 1 + LB_CHAT_MAX];
+                size_t len = strlen(t);
+                put32(c, s_lb_out_seq); c[4] = (uint8_t)len; memcpy(c + 5, t, len);
+                lb_send(T_LB_CHAT, c, 5 + (int)len);
+                last_chat = now;
+            }
+            if (s_lb_host && s_lb_going && now - last_go >= 100) {
+                lb_send(T_LB_GO, NULL, 0); last_go = now;
+                if (now - s_lb_go_at > 3000) {
+                    s_lb_going = 0;
+                    lb_line(2, "%s did not answer: try START GAME again", s_lb_peer_name);
+                }
+            }
+            if (now - s_lb_heard > 6000) lb_lost("went quiet (left, or the network dropped)");
+        }
+        LeaveCriticalSection(&s_lb_lock);
+        FD_ZERO(&rd); FD_SET(s_lb_sock, &rd);
+        if (select((int)s_lb_sock + 1, &rd, NULL, NULL, &tv) <= 0) continue;
+        for (;;) {
+            struct sockaddr_in from;
+#ifdef _WIN32
+            int fl = sizeof from;
+            u_long avail = 0;
+#else
+            socklen_t fl = sizeof from;
+            int avail = 0;
+#endif
+            int n = recvfrom(s_lb_sock, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+            if (n < 12) break;
+            now = np_ms();
+            if (get32(b) == NP_MAGIC && b[5] == NP_VERSION) {
+                EnterCriticalSection(&s_lb_lock);
+                if (lb_from_peer(&from) && get32(b + 8) == s_lb_id) s_lb_heard = now;
+                switch (b[4]) {
+                case T_FIND:                                    /* SEARCH FOR HOST: a lobby is a host */
+                    if (s_lb_host && n >= 20) {
+                        uint8_t h[53];
+                        memset(h, 0, sizeof h);
+                        put32(h, NP_MAGIC); h[4] = T_HERE; h[5] = NP_VERSION;
+                        put64(h + 12, np_build_id()); h[20] = s_lb_have_peer ? 1 : 0;
+                        memcpy(h + 21, s_lb_me, 32);
+                        sendto(s_lb_sock, (const char *)h, sizeof h, 0, (const struct sockaddr *)&from, sizeof from);
+                    }
+                    break;
+                case T_LB_KNOCK:
+                    if (!s_lb_host || n < 52) break;
+                    {
+                        char name[33];
+                        uint8_t r[33];
+                        memcpy(name, b + 20, 32); name[32] = 0;
+                        if (get64(b + 12) != np_build_id() || (s_lb_have_peer && !lb_from_peer(&from))) {
+                            struct sockaddr_in keep = s_lb_peer; int had = s_lb_have_peer;
+                            uint8_t no[1];
+                            no[0] = get64(b + 12) != np_build_id() ? 1 : 2;
+                            s_lb_peer = from; s_lb_have_peer = 1;
+                            lb_send(T_LB_NO, no, 1);
+                            s_lb_peer = keep; s_lb_have_peer = had;
+                            break;
+                        }
+                        if (!s_lb_have_peer) lb_together(&from, name, (uint32_t)(GetTickCount64() * 2654435761u) | 1u);
+                        memset(r, 0, sizeof r); memcpy(r, s_lb_me, 32);
+                        lb_send(T_LB_WELCOME, r, 33);
+                    }
+                    break;
+                case T_LB_WELCOME:
+                    if (s_lb_host || n < 44 || s_lb_state != NP_LB_WAITING) break;
+                    if (from.sin_addr.s_addr != s_lb_peer.sin_addr.s_addr) break;
+                    { char name[33]; memcpy(name, b + 12, 32); name[32] = 0; lb_together(&from, name, get32(b + 8)); }
+                    break;
+                case T_LB_NO:
+                    if (s_lb_host || n < 13 || s_lb_state != NP_LB_WAITING) break;
+                    snprintf(s_lb_note, sizeof s_lb_note, b[12] == 1 ? "The host runs another version of the game"
+                                                                     : "The host already has a friend in the lobby");
+                    np_say("lobby: refused (%s)", s_lb_note);
+                    InterlockedExchange(&s_lb_state, NP_LB_CLOSED);
+                    InterlockedIncrement(&s_lb_rev);
+                    break;
+                case T_LB_PING:
+                    if (!lb_from_peer(&from) || get32(b + 8) != s_lb_id || n < 17) break;
+                    if (b[16] == 0) { uint8_t p[5]; memcpy(p, b + 12, 4); p[4] = 1; lb_send(T_LB_PING, p, 5); }
+                    else { uint32_t r = now - get32(b + 12); if (r != s_lb_rtt) { s_lb_rtt = r; InterlockedIncrement(&s_lb_rev); } }
+                    break;
+                case T_LB_CHAT:
+                    if (!lb_from_peer(&from) || get32(b + 8) != s_lb_id || n < 17 || s_lb_state != NP_LB_TOGETHER) break;
+                    {
+                        uint32_t seq = get32(b + 12);
+                        int len = b[16];
+                        uint8_t a[4];
+                        if (len > LB_CHAT_MAX || 17 + len > n) break;
+                        if (seq == s_lb_in_seq + 1) {
+                            char t[LB_CHAT_MAX + 1];
+                            int i;
+                            memcpy(t, b + 17, (size_t)len); t[len] = 0;
+                            for (i = 0; i < len; i++) if ((unsigned char)t[i] < 32 || (unsigned char)t[i] > 126) t[i] = '?';
+                            lb_line(0, "%s", t);
+                            s_lb_in_seq = seq;
+                        }
+                        if (seq <= s_lb_in_seq) { put32(a, seq); lb_send(T_LB_ACK, a, 4); }
+                    }
+                    break;
+                case T_LB_ACK:
+                    if (!lb_from_peer(&from) || get32(b + 8) != s_lb_id || n < 16) break;
+                    if (s_lb_out_n && get32(b + 12) == s_lb_out_seq) {
+                        s_lb_out_head = (s_lb_out_head + 1) % LB_OUTQ; s_lb_out_n--; s_lb_out_seq++;
+                        last_chat = 0;
+                    }
+                    break;
+                case T_LB_GO:
+                    if (s_lb_host || !lb_from_peer(&from) || get32(b + 8) != s_lb_id) break;
+                    { int i; for (i = 0; i < 3; i++) lb_send(T_LB_GOACK, NULL, 0); }
+                    if (s_lb_state != NP_LB_GO) {
+                        np_say("lobby: the host started the game");
+                        InterlockedExchange(&s_lb_state, NP_LB_GO);
+                        InterlockedIncrement(&s_lb_rev);
+                    }
+                    break;
+                case T_LB_GOACK:
+                    if (!s_lb_host || !s_lb_going || !lb_from_peer(&from) || get32(b + 8) != s_lb_id) break;
+                    s_lb_going = 0;
+                    np_say("lobby: %s is starting too", s_lb_peer_name);
+                    InterlockedExchange(&s_lb_state, NP_LB_GO);
+                    InterlockedIncrement(&s_lb_rev);
+                    break;
+                case T_LB_BYE:
+                    if (!lb_from_peer(&from) || get32(b + 8) != s_lb_id) break;
+                    lb_lost(s_lb_host ? "left the lobby" : "closed the lobby");
+                    break;
+                }
+                LeaveCriticalSection(&s_lb_lock);
+            }
+#ifdef _WIN32
+            if (ioctlsocket(s_lb_sock, FIONREAD, &avail) != 0 || !avail) break;
+#else
+            if (ioctl(s_lb_sock, FIONREAD, &avail) != 0 || !avail) break;
+#endif
+        }
+    }
+    InterlockedExchange(&s_lb_done, 1);
+    return 0;
+}
+
+/* Open the lobby: host on `port`, or knock on `addr`:`port`. `name`: the player's name ("" = this PC's name).
+ * 0 when it cannot (why: netplay_lobby_status). */
+int netplay_lobby_open(int host, const char *addr, int port, const char *name)
+{
+    struct sockaddr_in a;
+    const char *v;
+#ifdef _WIN32
+    static int wsa;
+    if (!wsa) { WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); wsa = 1; }
+#endif
+    if (!s_lb_lock_ready) { InitializeCriticalSection(&s_lb_lock); s_lb_lock_ready = 1; }
+    if (s_lb_state != NP_LB_OFF) return 1;
+    s_lb_note[0] = 0;
+    s_lb_host = host; s_lb_port = port; s_lb_have_peer = 0; s_lb_id = 0; s_lb_rtt = 0;
+    s_lb_nlines = 0; s_lb_out_head = s_lb_out_n = 0; s_lb_going = 0;
+    memset(s_lb_me, 0, sizeof s_lb_me);
+    if (name && *name) snprintf(s_lb_me, sizeof s_lb_me, "%s", name);
+    else if (gethostname(s_lb_me, 32) != 0) snprintf(s_lb_me, sizeof s_lb_me, "Player");
+    s_lb_me[32] = 0;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    if (!host) {
+        struct addrinfo hints, *res = NULL;
+        char ps[16];
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+        snprintf(ps, sizeof ps, "%d", port);
+        if (getaddrinfo(addr, ps, &hints, &res) != 0 || !res) {
+            snprintf(s_lb_note, sizeof s_lb_note, "Cannot find the address %s", addr);
+            InterlockedIncrement(&s_lb_rev);
+            return 0;
+        }
+        memcpy(&s_lb_peer, res->ai_addr, sizeof s_lb_peer);
+        freeaddrinfo(res);
+        s_lb_have_peer = 1;
+        snprintf(s_lb_target, sizeof s_lb_target, "%s", addr);
+    }
+    s_lb_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s_lb_sock == INVALID_SOCKET) { snprintf(s_lb_note, sizeof s_lb_note, "No network (error %d)", NP_SOCKERR()); return 0; }
+#ifndef _WIN32
+    fcntl(s_lb_sock, F_SETFD, FD_CLOEXEC);
+#endif
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    v = getenv("NHL_NETPLAY_BIND");                    /* developer switch: e.g. 127.0.0.1 for a test on one PC */
+    if (v && *v) inet_pton(AF_INET, v, &a.sin_addr);
+    a.sin_port = htons((unsigned short)port);          /* the guest too, when it can: the online game uses it next */
+    s_lb_bound = port;
+    if (bind(s_lb_sock, (struct sockaddr *)&a, sizeof a) != 0) {
+        if (host) {
+            snprintf(s_lb_note, sizeof s_lb_note, "Port %d is in use on this PC: pick another (both players)", port);
+            lb_close_sock(s_lb_sock); s_lb_sock = INVALID_SOCKET;
+            InterlockedIncrement(&s_lb_rev);
+            return 0;
+        }
+        a.sin_port = 0; s_lb_bound = 0;
+        bind(s_lb_sock, (struct sockaddr *)&a, sizeof a);
+    }
+    s_lb_since = np_ms();
+    s_lb_stop = 0; s_lb_done = 0;
+    InterlockedExchange(&s_lb_state, NP_LB_WAITING);
+    InterlockedIncrement(&s_lb_rev);
+    if (!CreateThread(NULL, 0, np_lobby_thread, NULL, 0, NULL)) {
+        lb_close_sock(s_lb_sock); s_lb_sock = INVALID_SOCKET;
+        InterlockedExchange(&s_lb_state, NP_LB_OFF);
+        return 0;
+    }
+    if (host) np_say("lobby: open on UDP %d", port); else np_say("lobby: knocking on %s:%d", addr, port);
+    return 1;
+}
+
+/* Leave the lobby; tell = say goodbye to the friend first. */
+void netplay_lobby_close(int tell)
+{
+    int i;
+    if (s_lb_state == NP_LB_OFF) return;
+    if (tell) { EnterCriticalSection(&s_lb_lock); for (i = 0; i < 3; i++) lb_send(T_LB_BYE, NULL, 0); LeaveCriticalSection(&s_lb_lock); }
+    InterlockedExchange(&s_lb_stop, 1);
+    for (i = 0; i < 100 && !s_lb_done; i++) Sleep(5);
+    lb_close_sock(s_lb_sock); s_lb_sock = INVALID_SOCKET;
+    s_lb_have_peer = 0;
+    InterlockedExchange(&s_lb_state, NP_LB_OFF);
+    InterlockedIncrement(&s_lb_rev);
+    np_say("lobby: closed");
+}
+
+int netplay_lobby_state(void) { return (int)s_lb_state; }
+/* the friend's name once in the lobby together, else "" */
+const char *netplay_lobby_friend(void) { return s_gc_on || s_lb_state == NP_LB_TOGETHER || s_lb_state == NP_LB_GO ? s_lb_peer_name : ""; }
+int netplay_lobby_host(void) { return s_gc_on ? s_mode == NP_HOST : s_lb_host; }
+/* 1: the online game has a chat (the ONLINE tab shows it) */
+int netplay_chat_on(void) { return s_gc_on; }
+/* The friend's messages so far (count) and the newest; for the pop-up over the game. */
+unsigned netplay_chat_heard(char *text, size_t tn)
+{
+    unsigned n;
+    if (!s_lb_lock_ready) { if (tn) text[0] = 0; return 0; }
+    EnterCriticalSection(&s_lb_lock);
+    n = s_lb_heard_n;
+    snprintf(text, tn, "%s", s_lb_heard_text);
+    LeaveCriticalSection(&s_lb_lock);
+    return n;
+}
+unsigned netplay_lobby_rev(void) { return (unsigned)s_lb_rev; }
+int netplay_lobby_starting(void) { return s_lb_going; }
+
+void netplay_lobby_status(char *out, size_t n)
+{
+    if (!s_lb_lock_ready) { snprintf(out, n, "%s", s_lb_note); return; }
+    if (s_gc_on) {
+        if (s_gone) snprintf(out, n, "%s left the game", s_lb_peer_name);
+        else if (!s_connected) snprintf(out, n, "Waiting for %s ...", s_lb_peer_name);
+        else snprintf(out, n, "Online game  -  ping %d ms", s_rtt_ms);
+        return;
+    }
+    EnterCriticalSection(&s_lb_lock);
+    switch (s_lb_state) {
+    case NP_LB_WAITING:
+        if (s_lb_host) snprintf(out, n, "Lobby open on port %d - waiting for your friend", s_lb_port);
+        else if (np_ms() - s_lb_since < 5000) snprintf(out, n, "Knocking on %s ...", s_lb_target);
+        else snprintf(out, n, "No answer from %s yet - has your friend opened the lobby?", s_lb_target);
+        break;
+    case NP_LB_TOGETHER:
+        if (s_lb_going) snprintf(out, n, "Starting the game ...");
+        else snprintf(out, n, "%s  -  ping %u ms", s_lb_host ? "In your lobby" : "Your host", (unsigned)s_lb_rtt);
+        break;
+    case NP_LB_GO: snprintf(out, n, "Starting the game ..."); break;
+    default: snprintf(out, n, "%s", s_lb_note[0] ? s_lb_note : "Not in a lobby"); break;
+    }
+    LeaveCriticalSection(&s_lb_lock);
+}
+
+/* Chat line `back` places from the newest (0 = newest). who: 0 friend, 1 me, 2 the lobby. 0 when none. */
+int netplay_lobby_line(int back, int *who, char *name, size_t nn, char *text, size_t tn)
+{
+    int ok = 0;
+    if (!s_lb_lock_ready) return 0;
+    EnterCriticalSection(&s_lb_lock);
+    if (back >= 0 && (unsigned)back < s_lb_nlines && back < LB_LINES) {
+        const LbLine *l = &s_lb_lines[(s_lb_nlines - 1 - (unsigned)back) % LB_LINES];
+        *who = l->who;
+        snprintf(name, nn, "%s", l->who == 1 ? "You" : l->who == 0 ? s_lb_peer_name : "Lobby");
+        snprintf(text, tn, "%s", l->text);
+        ok = 1;
+    }
+    LeaveCriticalSection(&s_lb_lock);
+    return ok;
+}
+
+/* Send a chat line. 0: nobody to send it to, or too many waiting. */
+int netplay_lobby_say(const char *text)
+{
+    char t[LB_CHAT_MAX + 1];
+    int i, ok = 0;
+    snprintf(t, sizeof t, "%s", text);
+    for (i = 0; t[i]; i++) if ((unsigned char)t[i] < 32 || (unsigned char)t[i] > 126) t[i] = '?';
+    if (!t[0] || !s_lb_lock_ready) return 0;
+    EnterCriticalSection(&s_lb_lock);
+    if ((s_lb_state == NP_LB_TOGETHER || (s_gc_on && s_connected && !s_gone)) && s_lb_out_n < LB_OUTQ) {
+        memcpy(s_lb_out[(s_lb_out_head + s_lb_out_n) % LB_OUTQ], t, sizeof t);
+        s_lb_out_n++;
+        lb_line(1, "%s", t);
+        ok = 1;
+    }
+    LeaveCriticalSection(&s_lb_lock);
+    return ok;
+}
+
+/* Host: START GAME. 0 when there is no friend in the lobby. */
+int netplay_lobby_go(void)
+{
+    int ok = 0;
+    if (!s_lb_lock_ready) return 0;
+    EnterCriticalSection(&s_lb_lock);
+    if (s_lb_host && s_lb_state == NP_LB_TOGETHER && !s_lb_going) {
+        s_lb_going = 1; s_lb_go_at = np_ms();
+        np_say("lobby: starting the game with %s", s_lb_peer_name);
+        InterlockedIncrement(&s_lb_rev);
+        ok = 1;
+    }
+    LeaveCriticalSection(&s_lb_lock);
+    return ok;
+}
+
+/* After GO: the friend's address as the lobby saw it, and whether this PC's lobby had the online port itself. */
+void netplay_lobby_peer(char *ip, size_t n, int *port, int *bound_port)
+{
+    inet_ntop(AF_INET, &s_lb_peer.sin_addr, ip, n);
+    *port = ntohs(s_lb_peer.sin_port);
+    *bound_port = s_lb_bound;
+}
+
+/* ── chat during the online game ───────────────────────────────────
+ * The lobby's lines, queue and names, sent on the game's socket with the session in the header: T_CHAT
+ * (seq, length, text) is resent every 250 ms until T_CHAT_ACK, one at a time, as in the lobby. The game's
+ * lockstep never sees it. NHL_NETPLAY_NAME / NHL_NETPLAY_FRIEND: the names from the lobby. */
+static void gc_init(void)
+{
+    const char *v;
+    char *q;
+    if (s_mode != NP_HOST && s_mode != NP_JOIN) return;
+    if (!s_lb_lock_ready) { InitializeCriticalSection(&s_lb_lock); s_lb_lock_ready = 1; }
+    memset(s_lb_me, 0, sizeof s_lb_me);
+    v = getenv("NHL_NETPLAY_NAME");
+    if (v && *v) snprintf(s_lb_me, sizeof s_lb_me, "%s", v);
+    else if (gethostname(s_lb_me, 32) != 0) snprintf(s_lb_me, sizeof s_lb_me, "Player");
+    s_lb_me[32] = 0;
+    v = getenv("NHL_NETPLAY_FRIEND");
+    snprintf(s_lb_peer_name, sizeof s_lb_peer_name, "%s", v && *v ? v : "Your friend");
+    for (q = s_lb_peer_name; *q; q++) if ((unsigned char)*q < 32 || (unsigned char)*q > 126) *q = '?';
+    s_lb_nlines = 0; s_lb_out_head = s_lb_out_n = 0; s_lb_out_seq = 1; s_lb_in_seq = 0;
+    EnterCriticalSection(&s_lb_lock);
+    lb_line(2, "Online game with %s", s_lb_peer_name);
+    LeaveCriticalSection(&s_lb_lock);
+    s_gc_on = 1;
+}
+
+static void gc_tick(void)
+{
+    uint32_t now;
+    if (!s_gc_on || !s_connected || s_gone) return;
+    now = np_ms();
+    EnterCriticalSection(&s_lb_lock);
+    if (s_lb_out_n && now - s_gc_last >= 250) {
+        const char *t = s_lb_out[s_lb_out_head];
+        uint8_t c[17 + LB_CHAT_MAX];
+        size_t len = strlen(t);
+        np_hdr(c, T_CHAT); put32(c + 12, s_lb_out_seq); c[16] = (uint8_t)len; memcpy(c + 17, t, len);
+        np_send(c, 17 + (int)len);
+        s_gc_last = now;
+    }
+    LeaveCriticalSection(&s_lb_lock);
+}
+
+static void gc_recv(const uint8_t *b, int n)
+{
+    if (!s_gc_on || !s_connected || n < 16 || get32(b + 8) != s_session) return;
+    EnterCriticalSection(&s_lb_lock);
+    if (b[4] == T_CHAT && n >= 17) {
+        uint32_t seq = get32(b + 12);
+        int len = b[16];
+        if (len <= LB_CHAT_MAX && 17 + len <= n) {
+            uint8_t a[16];
+            if (seq == s_lb_in_seq + 1) {
+                char t[LB_CHAT_MAX + 1];
+                int i;
+                memcpy(t, b + 17, (size_t)len); t[len] = 0;
+                for (i = 0; i < len; i++) if ((unsigned char)t[i] < 32 || (unsigned char)t[i] > 126) t[i] = '?';
+                lb_line(0, "%s", t);
+                s_lb_in_seq = seq;
+            }
+            if (seq <= s_lb_in_seq) { np_hdr(a, T_CHAT_ACK); put32(a + 12, seq); np_send(a, 16); }
+        }
+    } else if (b[4] == T_CHAT_ACK) {
+        if (s_lb_out_n && get32(b + 12) == s_lb_out_seq) {
+            s_lb_out_head = (s_lb_out_head + 1) % LB_OUTQ; s_lb_out_n--; s_lb_out_seq++;
+            s_gc_last = 0;
+        }
+    }
+    LeaveCriticalSection(&s_lb_lock);
+}
+
+/* The connection screen (the renderers draw it, ui/nhl_ui.c nui_netlost): 0 nothing to show; 1 the game waits for the
+ * other player (waited / left: seconds waited, seconds before it gives up); 2 the other player left (or never came
+ * back) and the player has not answered yet. name: the friend's name. */
+int netplay_conn_screen(char *name, size_t n, int *waited, int *left)
+{
+    uint32_t now = np_ms(), t0 = (uint32_t)s_wait_t0;
+    if (s_mode != NP_HOST && s_mode != NP_JOIN) return 0;
+    if (name && n) snprintf(name, n, "%s", strcmp(s_lb_peer_name, "Your friend") ? s_lb_peer_name : "");   /* "": the screen says "your friend" */
+    if (s_gone) return s_gone_ack ? 0 : 2;
+    if (!t0) return 0;
+    if (waited) *waited = (int)((now - t0) / 1000u);
+    if (left) { int32_t l = (int32_t)((uint32_t)s_wait_end - now); *left = l > 0 ? (l + 999) / 1000 : 0; }
+    return 1;
+}
+/* The player's answer. Waiting: 1 keep waiting, 2 stop waiting. Left: 1 play on alone (the friend's pads neutral). */
+void netplay_conn_choice(int c)
+{
+    if (s_gone) { if (c == 1) { InterlockedExchange(&s_gone_ack, 1); SetEvent(s_wake); } return; }
+    if (c == 1) InterlockedExchange(&s_ui_more, 1);
+    else if (c == 2) InterlockedExchange(&s_ui_stop, 1);
+    SetEvent(s_wake);
 }

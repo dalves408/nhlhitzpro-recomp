@@ -68,6 +68,20 @@ static void sp_describe(int slot, SDL_Gamepad *pad)
             SDL_GetGamepadMapping(pad) ? "found" : "none");
 }
 
+/* How the face buttons of the pad in `slot` are labelled, from SDL's own database: 0 Xbox (A B X Y),
+ * 1 PlayStation (cross circle square triangle), 2 Nintendo (B A Y X: SDL's buttons are by position, so the
+ * bottom one is B there). -1: no pad in that slot. */
+static int sdlpad_style(int slot)
+{
+    SDL_Gamepad *p = slot >= 0 && slot < XBOX_MAX_CONTROLLERS ? sp_pads[slot] : NULL;
+    if (!p) return -1;
+    switch (SDL_GetGamepadButtonLabel(p, SDL_GAMEPAD_BUTTON_SOUTH)) {
+    case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return 1;
+    case SDL_GAMEPAD_BUTTON_LABEL_B:     return 2;
+    default:                             return 0;
+    }
+}
+
 /* Open every attached gamepad that has no slot yet and that SDL should take. */
 static void sdlpad_open_new(void)
 {

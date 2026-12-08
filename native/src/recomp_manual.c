@@ -261,6 +261,7 @@ extern void netplay_before_frame(uint32_t f);
 extern void netplay_after_frame(uint32_t f, uint64_t hash);
 extern int netplay_seed(uint32_t *seed);
 extern int netplay_pad(unsigned port, uint8_t *g, uint32_t *packet);
+extern unsigned netplay_ports(void);                 /* src/netplay.c: the game ports in use, 0 when not online */
 static int nhl_det_state = -1;
 static FILE *nhl_det_file;
 static const char *nhl_det_path;
@@ -310,7 +311,7 @@ static uint64_t nhl_det_masked_hash(const uint8_t *p)
 
 /* XInputGetState packet numbers: counted per call and restarted at the sync
  * point, so both runs store the same numbers in the game's 60-frame pad ring
- * (0x4DF640, 22 bytes per pad per frame). */
+ * (0x4DF640, 22 bytes per read). */
 static uint32_t nhl_det_packet;
 /* NHL_DET_WATCH=3FCE20,*58EA80+18 : guest dwords logged every frame; *A+O reads
  * the pointer at A and adds O. */
@@ -447,16 +448,57 @@ void sub_001D4910(void)
 }
 
 extern void nhl_xapi_XInputGetState(void);
+/* The game port behind an XInputGetState handle. The state address does not say (the game's 60-entry ring takes
+ * the reads of all its pads, interleaved), so: the game reads its pads in port order every time it polls, and in
+ * an online game every pad is plugged in before the first frame, so the handles first seen 1st, 2nd, ... are the
+ * ports in use (netplay_ports()), lowest first. Both PCs open them in the same order and agree. */
+static unsigned nhl_pad_port(uint32_t handle)
+{
+    static uint32_t seen[4];
+    static int nseen;
+    unsigned used = netplay_ports(), p;
+    int i, rank = -1;
+    for (i = 0; i < nseen; i++) if (seen[i] == handle) { rank = i; break; }
+    if (rank < 0) {
+        if (nseen == 4) return 0;
+        rank = nseen; seen[nseen++] = handle;
+        fprintf(stderr, "[NETPLAY] pad handle %08X is pad %d\n", handle, rank + 1);
+    }
+    if (!used) used = 0xF;
+    for (p = 0; p < 4; p++)
+        if ((used >> p) & 1) { if (rank-- == 0) return p; }
+    return 0;
+}
+
 void sub_002F7831(void)
 {
-    uint32_t state = NHL_G32(g_esp + 8);
+    uint32_t state = NHL_G32(g_esp + 8), handle = NHL_G32(g_esp + 4);
     nhl_xapi_XInputGetState();
-    /* Netplay: the game's pad ring is 0x4DF640 + (ring slot * 4 + port) * 22, so
-     * the state address says which port this is; return the agreed input. */
+    {   /* An online game skips the intro movies (overrides/nhl_skip_intros.h): while one is open every pad read
+         * sees Start + A, pressed on every other read of that pad, with a new packet number. In lockstep both PCs
+         * open and close the movies on the same frames, so both see the same presses (and the agreed input of
+         * the pad ring below is not used for those frames). */
+        extern int nhl_intro_playing(void);
+        static uint32_t pk[4], logged;
+        if (state && nhl_intro_playing()) {
+            uint8_t *g = (uint8_t *)((uintptr_t)g_xbox_mem_offset + state + 4);
+            unsigned port = nhl_pad_port(handle);
+            int down = (++pk[port] & 1) != 0;
+            if (logged++ < 4) fprintf(stderr, "  [PAD] intro movie: skip press on pad read at 0x%08X\n", state);
+            memset(g, 0, 18);
+            if (down) { g[0] = 0x10; g[2] = 0xFF; }   /* wButtons START, analog A */
+            NHL_G32(state) = 0x40000000u + pk[port];
+            g_eax = 0;
+            return;
+        }
+    }
+    /* Netplay: a read into the game's pad ring gets the agreed input of its handle's port. (The port used to be
+     * worked out from the ring entry, which was wrong: each pad got its own input on half its reads and nothing
+     * on the others, so held buttons repeated and the sticks kept snapping back.) */
     if (state && g_eax == 0 && state >= 0x4DF640u && state < 0x4DF640u + 60u * 4u * 22u) {
         uint8_t g[18];
         uint32_t pk;
-        if (netplay_pad(((state - 0x4DF640u) / 22u) & 3u, g, &pk)) {
+        if (netplay_on() && netplay_pad(nhl_pad_port(handle), g, &pk)) {
             NHL_G32(state) = pk;
             memcpy((void *)((uintptr_t)g_xbox_mem_offset + state + 4), g, 18);
             return;
@@ -741,8 +783,12 @@ void nhl_wait_gpu_fence(uint32_t word, uint32_t target)
         const char *e = getenv("RECOMP_GPU_WAIT_MS");
         limit_ms = e && atol(e) > 0 ? (unsigned long)atol(e) : 60000ul;
     }
+    extern int xbox_time_paused(void);   /* kernel_hal.c */
     while ((int32_t)((uint32_t)InterlockedCompareExchange(completed, 0, 0) - target) < 0) {
         ULONGLONG now = GetTickCount64();
+        /* A menu over the game pauses it inside flip(): the GPU side waits for the player then, so that time
+         * does not count (an E6440 run stopped here after a minute in the online menu). */
+        if (xbox_time_paused()) { start = noted = now; Sleep(1); continue; }
         if (now - start > limit_ms) {
             const char *op = nhl_gl_op;
             fprintf(stderr, "[GPUWAIT] stalled: word=%08X completed=%08X target=%08X after %lu ms; renderer: %s%s\n",

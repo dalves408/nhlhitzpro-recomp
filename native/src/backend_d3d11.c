@@ -229,6 +229,12 @@ static ID3D11RenderTargetView *s_asp_rtv;  /* defined with present_aspect */
 static int s_upd_active, s_upd_sel, s_upd_offered, s_upd_drawn;
 static long long s_upd_step;               /* the progress last drawn, in 256 KB steps */
 static DWORD s_upd_installing;             /* when the "Installing" picture went up (0: not yet) */
+/* The online connection screen (netplay.c netplay_conn_screen): another mode of the same overlay. It opens by itself
+ * when the game has waited a second for the other player, and when the other player has left; the game is held in
+ * netplay.c meanwhile, so the graphics thread draws it from its idle loop (net_idle). */
+static int s_net_active, s_net_sel, s_net_stage, s_net_waited, s_net_left;
+static char s_net_name[40];
+static RenderTarget *s_net_pic;            /* the last picture shown */
 #ifdef NHL_RELEASE
 #include "nhl_update.h"
 static void upd_fill(NuiUpdate *u)
@@ -610,6 +616,12 @@ static void overlay_show(int panel_w, int panel_h, float mw, float mh, int quit)
         upd_fill(&u);
         nui_update(&panel.c, &u, &s_q_hits);
 #endif
+    } else if (quit == 4) {
+        NuiNetLost u;
+        memset(&u, 0, sizeof u);
+        u.stage = s_net_stage; u.sel = s_net_sel; u.name = s_net_name;
+        u.waited = s_net_waited; u.left = s_net_left;
+        nui_netlost(&panel.c, &u, &s_q_hits);
     } else if (quit) {
         nui_quit(&panel.c, s_q_sel, &s_q_hits);
     } else {
@@ -751,6 +763,14 @@ static void online_paste(void)
 static void online_key(WPARAM w, int repeat)
 {
     int ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, ch = 0;
+    if (om_typing() && !ctrl && w != VK_UP && w != VK_DOWN && w != VK_LEFT && w != VK_RIGHT && w != VK_RETURN &&
+        w != VK_BACK && w != VK_DELETE) {             /* the lobby's Message row: the character this key makes */
+        BYTE ks[256];
+        WCHAR u[4];
+        if (GetKeyboardState(ks) && ToUnicode((UINT)w, MapVirtualKeyW((UINT)w, MAPVK_VK_TO_VSC), ks, u, 4, 0) == 1 &&
+            u[0] >= 32 && u[0] < 127) { om_char((int)u[0]); set_draw(); }
+        return;
+    }
     switch (w) {
     case VK_UP: online_after(om_action(OM_UP)); return;
     case VK_DOWN: online_after(om_action(OM_DOWN)); return;
@@ -782,6 +802,9 @@ static int set_key(WPARAM w, LPARAM l, int down)
         if (w == VK_LEFT) { if (s_page > 0) set_page(s_page - 1); }
         else if (w == VK_RIGHT) { if (s_page < 2) set_page(s_page + 1); }
         else if (w == VK_DOWN || w == VK_RETURN || w == VK_SPACE) { s_set_sel = 0; if (s_page == 2) om_set_sel(0); }
+        else if (s_page == 2 && om_chat() && ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9'))) {
+            s_set_sel = 0; om_set_sel(0); online_key(w, repeat);          /* the chat: typing goes to the message */
+        }
         set_draw();
     } else if (s_page == 2) {                                /* ONLINE */
         online_key(w, repeat);
@@ -883,6 +906,7 @@ static LRESULT CALLBACK quit_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 static void quit_draw(void)
 {
     if (s_set_active) { set_draw(); return; }
+    if (s_net_active) { overlay_show(NUI_NETLOST_W, NUI_NETLOST_H, 0.92f, NUI_NETLOST_H / 576.0f, 4); return; }
     if (s_upd_active) { overlay_show(NUI_UPDATE_W, NUI_UPDATE_H, 0.92f, NUI_UPDATE_H / 576.0f, 3); return; }
     overlay_show(NUI_QUIT_W, NUI_QUIT_H, 0.92f, NUI_QUIT_H / 576.0f, 1);
 }
@@ -953,6 +977,7 @@ static void quit_close(void)
     s_q_active = 0;
     s_set_active = 0; s_set_armed = 0; s_listen = 0;
     s_upd_active = 0;
+    s_net_active = 0;
     if (s_q_hwnd) ShowWindow(s_q_hwnd, SW_HIDE);
 }
 
@@ -1015,6 +1040,50 @@ static void upd_tick(void) {}
 static void upd_open_poll(void) {}
 #endif
 
+extern int netplay_conn_screen(char *name, size_t n, int *waited, int *left);   /* netplay.c */
+extern void netplay_conn_choice(int c);
+extern void netplay_shutdown(void);
+/* Opens, refreshes and closes the connection screen as netplay.c's state says. Per flip and per idle tick. */
+static void net_poll(void)
+{
+    char nm[40];
+    int w = 0, l = 0, st = netplay_conn_screen(nm, sizeof nm, &w, &l);
+    if (!st) { if (s_net_active) quit_close(); return; }
+    if (!s_net_active) {
+        if (st == 1 && s_set_active) return;         /* waiting: the F1 menu the player opened stays */
+        if (s_q_active) quit_close();                 /* any other menu gives way */
+        s_net_active = 1; s_net_sel = 0; s_net_stage = st; s_net_waited = w; s_net_left = l;
+        snprintf(s_net_name, sizeof s_net_name, "%s", nm);
+        logf_("connection screen: %s\n", st == 2 ? "the other player left" : "waiting for the other player");
+        quit_open();
+        return;
+    }
+    if (st != s_net_stage || w != s_net_waited || l != s_net_left) {
+        if (st != s_net_stage) s_net_sel = 0;
+        s_net_stage = st; s_net_waited = w; s_net_left = l;
+        quit_draw();
+    }
+}
+/* Its keys (the pad arrives here as keys too): Up / Down choose, Enter or Space picks. */
+static int net_key(WPARAM w, LPARAM l, int down)
+{
+    int repeat = (l & (1L << 30)) != 0;
+    if (!down) return 1;
+    if ((w == VK_UP || w == 'W') && s_net_sel > 0) { s_net_sel--; quit_draw(); }
+    else if ((w == VK_DOWN || w == 'S') && s_net_sel < 1) { s_net_sel++; quit_draw(); }
+    else if (w == VK_TAB) { s_net_sel ^= 1; quit_draw(); }
+    else if (!repeat && (w == VK_RETURN || w == VK_SPACE)) {
+        if (s_net_stage == 2 && s_net_sel == 1) {
+            netplay_shutdown();
+            NHL_NOTE_EXIT("quit on the connection screen (the other player left)");
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+        netplay_conn_choice(s_net_sel == 0 ? 1 : 2);
+        logf_("connection screen: %s\n", s_net_stage == 2 ? "play on alone" : s_net_sel == 0 ? "keep waiting" : "stop waiting");
+    }
+    return 1;
+}
+
 /* Controller 1 (XInput slot 0) moves through the overlays like the keyboard: D-pad or left stick
  * to choose and change, A to confirm, B or Start to close. Other controllers do nothing. */
 typedef struct { DWORD pkt; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } NhlPadState;
@@ -1039,6 +1108,11 @@ static DWORD nhl_pad0_now(NhlPadState *st) { return nhl_pad0(st); }
 #endif
 static WORD s_pad_prev;
 static DWORD s_pad_rep;
+#ifdef NHL_SDL3
+extern int hitz_PadStyle(DWORD port);
+#else
+static int hitz_PadStyle(DWORD port) { (void)port; return 0; }
+#endif
 
 static void pad_overlay_poll(void)
 {
@@ -1053,6 +1127,15 @@ static void pad_overlay_poll(void)
     if (st.ly > 16000)  b |= 0x0001;
     if (st.ly < -16000) b |= 0x0002;
     if (!s_pad_valid) { s_pad_prev = b; s_pad_valid = 1; return; }   /* what was held when it opened is not a press */
+    {   /* the menus draw the buttons of the pad in use (Xbox, PlayStation, Nintendo) */
+        static int style = -2;
+        int sty = hitz_PadStyle(0);
+        if (sty != -2 && sty != style) { style = sty; nui_pad_style(sty); if (s_set_active) set_draw(); }
+    }
+    if (s_set_active && s_page == 2 && s_set_sel >= 0) {          /* ONLINE: the letter dial takes the pad */
+        int r = om_pad(st.buttons, st.lx, st.ly, st.rx, st.ry, st.lt, st.rt);
+        if (r & OM_PAD_USED) { if (r & OM_PAD_REDRAW) set_draw(); s_pad_prev = b; return; }
+    }
     press = (WORD)(b & ~s_pad_prev);
     dirs = (WORD)(b & 0x000F);
     if (s_set_active && s_listen) {
@@ -1125,6 +1208,8 @@ static void quit_tick(void)
 {
     RECT cr;
     POINT o = { 0, 0 };
+    om_poll();                                         /* the lobby: the host started the game */
+    net_poll();                                        /* online: waiting for the other player, or they left */
     if (!s_q_active || !g.hwnd) return;
     if (s_upd_active) { upd_tick(); if (!s_q_active) return; }
     if (IsIconic(g.hwnd)) return;
@@ -1149,6 +1234,7 @@ static int quit_key(WPARAM w, LPARAM l, int down)
         return 1;
     }
 #endif
+    if (s_q_active && s_net_active) return net_key(w, l, down);
     if (s_q_active && s_set_active) return set_key(w, l, down);
     if (s_q_active && s_upd_active) return upd_key(w, l, down);
     if (w == VK_ESCAPE) {
@@ -4447,9 +4533,119 @@ static void ov_gpu_draw(ID3D11RenderTargetView *rtv, uint32_t cw, uint32_t ch)
     ID3D11DeviceContext_OMSetBlendState(g.ctx, NULL, NULL, 0xFFFFFFFFu);
 }
 
+/* The chat pop-up (online_menu.c om_toast): the friend's message in a card at the top of the picture for a few
+ * seconds, over the running game; drawn into the back buffer like the overlay, never taking input. */
+static uint32_t *s_ts_px;
+static int s_ts_w, s_ts_h, s_ts_id, s_ts_dirty, s_ts_on;
+static ULONGLONG s_ts_t0;
+static float s_ts_alpha;
+static ID3D11Texture2D *s_ts_tex;
+static ID3D11ShaderResourceView *s_ts_srv;
+static int s_ts_tw, s_ts_th;
+
+/* Per presented frame: 1 when a pop-up is to be drawn (present_aspect then draws it). */
+static int toast_tick(void)
+{
+    char nm[40], tx[80];
+    RECT cr;
+    int id = 0, pw, ph;
+    float sc;
+    ULONGLONG age;
+    s_ts_on = 0;
+    if (!s_q_active && !s_build_active) id = om_toast(nm, sizeof nm, tx, sizeof tx);
+    if (!id || !g.hwnd || !GetClientRect(g.hwnd, &cr) || cr.bottom <= 0 || !ov_gpu_ready()) { s_ts_id = 0; return 0; }
+    sc = cr.bottom / 720.0f;
+    if (sc < 0.6f) sc = 0.6f;
+    pw = (int)(NUI_TOAST_W * sc + 0.5f); ph = (int)(NUI_TOAST_H * sc + 0.5f);
+    if (pw > cr.right) return 0;
+    if (id != s_ts_id || pw != s_ts_w || ph != s_ts_h) {
+        NuiGdi gd;
+        HDC sdc = GetDC(NULL);
+        if (!nui_gdi_begin(&gd, sdc, pw, ph)) { ReleaseDC(NULL, sdc); return 0; }
+        gd.c.s = sc;
+        nui_toast(&gd.c, nm, tx);
+        GdiFlush();
+        if (pw != s_ts_w || ph != s_ts_h || !s_ts_px) {
+            uint32_t *n = (uint32_t *)realloc(s_ts_px, (size_t)pw * ph * 4);
+            if (n) { s_ts_px = n; s_ts_w = pw; s_ts_h = ph; }
+        }
+        if (s_ts_px && s_ts_w == pw && s_ts_h == ph) { memcpy(s_ts_px, gd.c.px, (size_t)pw * ph * 4); s_ts_dirty = 1; }
+        nui_gdi_end(&gd);
+        ReleaseDC(NULL, sdc);
+        if (id != s_ts_id) { s_ts_t0 = GetTickCount64(); logf_("chat: pop-up \"%s\"\n", tx); }
+        s_ts_id = id;
+    }
+    if (!s_ts_px || s_ts_w != pw) return 0;
+    age = GetTickCount64() - s_ts_t0;                  /* in over 0.2 s, out over the last 0.5 s of 5 */
+    s_ts_alpha = age < 200 ? age / 200.0f : age > 4500 ? (5000 - (float)(age > 5000 ? 5000 : age)) / 500.0f : 1.0f;
+    s_ts_on = 1;
+    return 1;
+}
+
+static void ts_gpu_draw(ID3D11RenderTargetView *rtv, uint32_t cw, uint32_t ch)
+{
+    D3D11_VIEWPORT vp;
+    ID3D11ShaderResourceView *nos = NULL;
+    if (!s_ts_on || !s_ts_px || !s_ov_ps || (uint32_t)s_ts_w > cw || (uint32_t)s_ts_h > ch) return;
+    st_reset();
+    if (!s_ts_tex || s_ts_tw != s_ts_w || s_ts_th != s_ts_h) {
+        D3D11_TEXTURE2D_DESC td;
+        if (s_ts_srv) { ID3D11ShaderResourceView_Release(s_ts_srv); s_ts_srv = NULL; }
+        if (s_ts_tex) { ID3D11Texture2D_Release(s_ts_tex); s_ts_tex = NULL; }
+        memset(&td, 0, sizeof td);
+        td.Width = (UINT)s_ts_w; td.Height = (UINT)s_ts_h; td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g.dev, &td, NULL, &s_ts_tex))) { s_ts_tex = NULL; return; }
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g.dev, (ID3D11Resource *)s_ts_tex, NULL, &s_ts_srv))) {
+            ID3D11Texture2D_Release(s_ts_tex); s_ts_tex = NULL; s_ts_srv = NULL; return;
+        }
+        s_ts_tw = s_ts_w; s_ts_th = s_ts_h; s_ts_dirty = 1;
+    }
+    if (s_ts_dirty) {
+        ID3D11DeviceContext_UpdateSubresource(g.ctx, (ID3D11Resource *)s_ts_tex, 0, NULL, s_ts_px, (UINT)s_ts_w * 4, 0);
+        s_ts_dirty = 0;
+    }
+    vp.TopLeftX = (float)((cw - (uint32_t)s_ts_w) / 2u);
+    vp.TopLeftY = (float)(ch / 28u);
+    vp.Width = (float)s_ts_w; vp.Height = (float)s_ts_h;
+    vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+    ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 1, &rtv, NULL);
+    ID3D11DeviceContext_RSSetViewports(g.ctx, 1, &vp);
+    ID3D11DeviceContext_OMSetBlendState(g.ctx, s_ov_blend, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_IASetInputLayout(g.ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(g.ctx, s_asp_vs, NULL, 0);
+    {
+        D3D11_MAPPED_SUBRESOURCE mp;
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g.ctx, (ID3D11Resource *)s_asp_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            float c[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+            c[0] = s_ts_alpha;
+            memcpy(mp.pData, c, sizeof c);
+            ID3D11DeviceContext_Unmap(g.ctx, (ID3D11Resource *)s_asp_cb, 0);
+        }
+        ID3D11DeviceContext_PSSetConstantBuffers(g.ctx, 0, 1, &s_asp_cb);
+    }
+    ID3D11DeviceContext_PSSetShader(g.ctx, s_ov_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &s_ts_srv);
+    ID3D11DeviceContext_PSSetSamplers(g.ctx, 0, 1, &s_asp_smp);
+    ID3D11DeviceContext_Draw(g.ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &nos);
+    ID3D11DeviceContext_OMSetBlendState(g.ctx, NULL, NULL, 0xFFFFFFFFu);
+}
+
 #include "d3d11_smaa.inc"
 
 /* Draw r's image, in the chosen shape, into the window-sized back buffer and present. 0: not presented. */
+/* Every present but the pause menu's. While an online game races through its startup screens (netplay.c) only every
+ * 8th frame is shown, without waiting for the display: vsync would hold the race to 60 frames a second. */
+static void nhl_present(void)
+{
+    extern int netplay_fast(void);
+    static unsigned k;
+    if (netplay_fast()) { if ((++k & 7) == 0) IDXGISwapChain_Present(g.swap, 0, 0); return; }
+    IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
+}
 static int present_aspect(RenderTarget *r)
 {
     st_reset();                          /* binds state of its own: be_draw_impl sets everything again */
@@ -4518,8 +4714,9 @@ static int present_aspect(RenderTarget *r)
     ID3D11DeviceContext_Draw(g.ctx, 3, 0);
     ID3D11DeviceContext_PSSetShaderResources(g.ctx, 0, 1, &nos);
     ov_gpu_draw(s_asp_rtv, cw, ch);
+    ts_gpu_draw(s_asp_rtv, cw, ch);
     ID3D11DeviceContext_OMSetRenderTargets(g.ctx, 0, NULL, NULL);
-    IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
+    nhl_present();
     s_asp_last = r;
     return 1;
 }
@@ -4688,7 +4885,9 @@ static void be_flip(void)
         }
     }
 #endif
-    if (best && (aspect_on() || s_scale > 1 || s_stretch || s_smaa_on || (s_q_active && s_ov_swap)) && !s_asp_fail) {   /* online the menu is drawn over live frames */
+    if (best) s_net_pic = best;                       /* the connection screen is drawn over it while the game is held */
+    toast_tick();                                     /* the chat pop-up: drawn by present_aspect */
+    if (best && (aspect_on() || s_scale > 1 || s_stretch || s_smaa_on || (s_q_active && s_ov_swap) || s_ts_on) && !s_asp_fail) {   /* online the menu is drawn over live frames */
         s_asp_busy = 1;
         if (g.dump_prefix && g.dump_every && (g.flips % g.dump_every) == 0)
             dump_tex(best->tex, NULL, 0);                 /* the game image, as without the switch */
@@ -4703,7 +4902,7 @@ static void be_flip(void)
             dump_back();
         if (g.dump_prefix && g.dump_every && (g.flips % g.dump_every) == 0 && getenv("RECOMP_D3D11_RTDUMP") && getenv("RECOMP_D3D11_RTDUMP")[0] == '1')
             dump_rts();
-        IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
+        nhl_present();
     }
     {   /* RECOMP_FLIPTIME=<ms>: log every flip-to-flip interval longer than this, with the
          * draws and triangles it carried (diagnostic for stalls). */
@@ -5052,7 +5251,23 @@ static void q_replay_draw(QDraw *r)
     s_wx = NULL;
 }
 
-static DWORD s_idle_pump;
+static DWORD s_idle_pump, s_net_idle;
+/* The graphics thread with nothing to draw: an online game held for the other player (netplay.c). The connection
+ * screen is kept up to date, the pad read, and the last picture shown again with the screen over it. */
+static void net_idle(void)
+{
+    quit_tick();
+    if (!s_net_active) return;
+    pad_overlay_poll();
+    if (s_net_active && s_net_pic && g.swap) {
+        if (s_asp_last || s_ov_swap) {
+            if (!s_asp_busy) { s_asp_busy = 1; present_aspect(s_asp_last ? s_asp_last : s_net_pic); s_asp_busy = 0; }
+        } else if (ensure_swap(s_net_pic->w, s_net_pic->h) && g.back) {
+            ID3D11DeviceContext_CopyResource(g.ctx, (ID3D11Resource *)g.back, (ID3D11Resource *)s_net_pic->tex);
+            IDXGISwapChain_Present(g.swap, g.vsync ? 1 : 0, 0);
+        }
+    }
+}
 static HANDLE s_perf_pb_thread, s_perf_gfx_thread;
 static void perf_note_pb_thread(void)
 {
@@ -5094,6 +5309,7 @@ static DWORD WINAPI gfx_thread_main(LPVOID unused)
             /* Waiting for the game (it is loading): keep answering the window, or Windows marks it "not
              * responding" after 5 s, shows the taskbar over it and swaps in a white ghost window. */
             if (GetTickCount() - s_idle_pump > 15) { s_idle_pump = GetTickCount(); pump_messages(); }
+            if (GetTickCount() - s_net_idle > 30) { s_net_idle = GetTickCount(); net_idle(); }
             continue;
         }
         spin = 0;

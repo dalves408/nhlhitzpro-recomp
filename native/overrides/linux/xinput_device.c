@@ -231,6 +231,29 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     return sdlpad_rumble(dwPort, pVibration) < 0 ? ERROR_DEVICE_NOT_CONNECTED : ERROR_SUCCESS;
 }
 
+/* As the Windows player's (overrides/xinput_device.c): the menus' view of a pad. */
+int hitz_PadStyle(DWORD port) { return sdlpad_style((int)port); }
+int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt, SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry)
+{
+    XBOX_INPUT_STATE st;
+    WORD b;
+    if (port >= XBOX_MAX_CONTROLLERS || !sdlpad_get(port, &st))
+        return 0;
+    b = st.Gamepad.wButtons & 0x00FF;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_A]) b |= 0x1000;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_B]) b |= 0x2000;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_X]) b |= 0x4000;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_Y]) b |= 0x8000;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK]) b |= 0x0100;
+    if (st.Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE]) b |= 0x0200;
+    *buttons = b;
+    *lt = st.Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER];
+    *rt = st.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER];
+    *lx = st.Gamepad.sThumbLX; *ly = st.Gamepad.sThumbLY;
+    *rx = st.Gamepad.sThumbRX; *ry = st.Gamepad.sThumbRY;
+    return 1;
+}
+
 BOOL xbox_InputIsConnected(DWORD dwPort)
 {
     if (dwPort >= XBOX_MAX_CONTROLLERS) return FALSE;
@@ -437,6 +460,10 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags, XBOX_INPUT_CAPABILI
     return ERROR_SUCCESS;
 }
 
+/* the SDL2 build: the menus draw Xbox buttons and have no pad typing */
+int hitz_PadStyle(DWORD port) { (void)port; return -1; }
+int hitz_PadPeek(DWORD port, WORD *buttons, BYTE *lt, BYTE *rt, SHORT *lx, SHORT *ly, SHORT *rx, SHORT *ry)
+{ (void)port; (void)buttons; (void)lt; (void)rt; (void)lx; (void)ly; (void)rx; (void)ry; return 0; }
 #endif /* HITZ_SDL3 */
 
 #endif /* _WIN32 */

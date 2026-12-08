@@ -1090,6 +1090,9 @@ void xbox_time_pause_end(void)
     ReleaseSRWLockExclusive(&s_pz_lock);
 }
 
+/* 1 while the game is paused (a menu over it): waits on the GPU do not count that time (recomp_manual.c). */
+int xbox_time_paused(void) { return s_pz_on; }
+
 /* QPC counts to subtract from a host reading taken at `now`. */
 static LONGLONG pz_counts(LONGLONG now)
 {
@@ -1135,7 +1138,11 @@ int nhl_vt_enabled(void) { if (s_vt_on < 0) s_vt_on = getenv("NHL_DET_VTIME") !=
 /* Start of the clock: 10 s at boot; after a sync point (nhl_vt_sync) 1000 s, a
  * forward jump past any boot, so both machines read the same times from there. */
 static uint64_t s_vt_origin = 10000000000ull;
-static uint64_t vt_base(void) { return s_vt_origin + (uint64_t)nhl_vt_frame * 16666667ull; }
+/* Length of one lockstep frame: 1/60 s, or 1/30 s in an online game whose host plays at 30 fps (netplay.c). */
+static volatile uint64_t s_ls_frame_ns = 16666667ull;
+void nhl_ls_set_frame_hz(unsigned hz) { s_ls_frame_ns = hz == 30 ? 33333333ull : 16666667ull; }
+unsigned nhl_ls_frame_hz(void) { return s_ls_frame_ns == 33333333ull ? 30u : 60u; }
+static uint64_t vt_base(void) { return s_vt_origin + (uint64_t)nhl_vt_frame * s_ls_frame_ns; }
 /* Game thread, between frames: frame numbers restart at 0 and the clock at 1000 s. */
 void nhl_vt_sync(void)
 {
@@ -1182,8 +1189,12 @@ extern int nhl_apu_lockstep_frame(void);   /* apu_core.c */
 void nhl_ls_spin_note(void)
 {
     IrqRegs saved;
+    extern int nhl_intro_playing(void);   /* nhl_skip_intros.h: an intro movie being skipped */
     if (!nhl_ls_started || !nhl_vt_active()) return;
-    if (++s_spin_calls < 20000ul || s_spin_calls % 2000ul) return;
+    /* The movie player waits for vblanks between its pad reads: while an intro is being skipped one every 50
+     * calls, so the skip takes a moment instead of about 13 s per frame. */
+    if (nhl_intro_playing()) { if (++s_spin_calls % 50ul) return; }
+    else if (++s_spin_calls < 20000ul || s_spin_calls % 2000ul) return;
     InterlockedIncrement(&nhl_spin_steps);
     irq_regs_save(&saved);
     nhl_ls_vblank();
@@ -1205,11 +1216,14 @@ void nhl_ls_frame_start(void)
     if (s_pace_extra) t0 += (uint64_t)InterlockedExchange64(&s_pace_extra, 0);
     s_spin_calls = 0;
     now = xbox_HostNowNs();
-    if (!t0 || now > t0 + n * 16666667ull + 100000000ull) {
+    if (!t0 || now > t0 + n * s_ls_frame_ns + 100000000ull) {
         t0 = now;                          /* start, or more than 100 ms behind */
         n = 0;
     }
-    due = t0 + n * 16666667ull;
+    {   extern int netplay_fast(void);   /* netplay.c: an online game racing through its startup screens */
+        if (netplay_fast()) { t0 = now; n = 0; }
+    }
+    due = t0 + n * s_ls_frame_ns;
     if (now < due)
         xbox_HostSleepNs(due - now);
     n++;

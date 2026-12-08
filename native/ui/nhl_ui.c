@@ -360,8 +360,60 @@ static void panel(NuiCanvas *c, float x0, float y0, float x1, float y1, int opac
     poly_g(c, wing, 4, CHROME, 4, 255);
 }
 
-/* An Xbox button as the game draws it. key: 'A' 'B' 'X' 'Y', 0 = the black button. */
+const char *const NUI_DIAL[8] = { "abcd", "efgh", "ijkl", "mnop", "qrst", "uvwx", "yz.,", "?!'-" };
+static int s_pad_style;                       /* 0 Xbox, 1 PlayStation, 2 Nintendo */
+void nui_pad_style(int style) { s_pad_style = style == 1 || style == 2 ? style : 0; }
+
+/* The colour of a face button by its place (Xbox name), on the pad in use. */
+static uint32_t pad_col(char key)
+{
+    if (s_pad_style == 1)
+        return key == 'A' ? 0x6E9EE6 : key == 'B' ? 0xE66464 : key == 'X' ? 0xD884C8 : 0x4CC4A0;
+    if (s_pad_style == 2) return 0x3A3D46;
+    return key == 'A' ? 0x58B034 : key == 'B' ? 0xBE2A28 : key == 'X' ? 0x2C58BE : 0xDEB220;
+}
+
+/* The other buttons' names on the pad in use. */
+enum { PB_LB, PB_RB, PB_LT, PB_START, PB_BACK };
+static const char *pad_name(int b)
+{
+    static const char *const N[3][5] = { { "LB", "RB", "LT", "START", "BACK" },
+                                         { "L1", "R1", "L2", "OPTIONS", "SHARE" },
+                                         { "L", "R", "ZL", "+", "-" } };
+    return N[s_pad_style][b];
+}
+
+static void pad_xbox(NuiCanvas *c, float cx, float cy, char key, float r);
+
+/* A face button as the pad in use shows it. key: its place by the Xbox name ('A' bottom, 'B' right, 'X' left,
+ * 'Y' top), 0 = the black button. */
 static void pad(NuiCanvas *c, float cx, float cy, char key, float r)
+{
+    float p[64];
+    if (!key || !s_pad_style) { pad_xbox(c, cx, cy, key, r); return; }
+    circle_pts(p, 32, cx + 1, cy + 2, r + 1);
+    poly(c, p, 32, 0x000000, 140);
+    circle_pts(p, 32, cx, cy, r + 1.2f);
+    poly(c, p, 32, 0x080A0C, 255);
+    circle_pts(p, 32, cx, cy, r);
+    poly2(c, p, 32, 0x3C3F48, 0x15161A, 255);
+    if (s_pad_style == 2) {                       /* Nintendo: the letters sit the other way round */
+        char s[2] = { key == 'A' ? 'B' : key == 'B' ? 'A' : key == 'X' ? 'Y' : 'X', 0 };
+        text(c, cx, cy + 0.3f, s, r * 1.35f, 0xF2F2F2, NUI_BOLD, 1, AC, 0, 0);
+        return;
+    }
+    {                                             /* PlayStation: the symbols */
+        uint32_t col = pad_col(key);
+        float k = r * 0.42f, w = r * 0.2f;
+        if (key == 'A') { line(c, cx - k, cy - k, cx + k, cy + k, w, col, 255); line(c, cx - k, cy + k, cx + k, cy - k, w, col, 255); }
+        else if (key == 'B') ring(c, cx, cy, k * 1.08f, w, col, 255);
+        else if (key == 'X') { float q[8] = { cx - k, cy - k, cx + k, cy - k, cx + k, cy + k, cx - k, cy + k }; outline(c, q, 4, w, col, 255); }
+        else { float q[6] = { cx, cy - k * 1.1f, cx + k * 1.1f, cy + k * 0.8f, cx - k * 1.1f, cy + k * 0.8f }; outline(c, q, 3, w, col, 255); }
+    }
+}
+
+/* An Xbox button as the game draws it. key: 'A' 'B' 'X' 'Y', 0 = the black button. */
+static void pad_xbox(NuiCanvas *c, float cx, float cy, char key, float r)
 {
     uint32_t col = key == 'A' ? 0x58B034 : key == 'B' ? 0xBE2A28 : key == 'X' ? 0x2C58BE : key == 'Y' ? 0xDEB220
                    : 0x161618;
@@ -606,6 +658,243 @@ static void page_rows(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
         row(c, hits, i, 162, 160.f + i * 38, 800, 34, &s->rows[i], s->sel == i);
 }
 
+/* ---- the lobby chat (ONLINE tab) ------------------------------------------------------------------- */
+/* A rounded rectangle; r is clamped to half the shorter side. */
+static void rrect_pts(float *p, float x0, float y0, float x1, float y1, float r)
+{
+    static const float CX[4] = { 1, 0, 0, 1 }, CY[4] = { 1, 1, 0, 0 };   /* corner: right/left, bottom/top */
+    int k, i, n = 0;
+    if (r > (x1 - x0) / 2) r = (x1 - x0) / 2;
+    if (r > (y1 - y0) / 2) r = (y1 - y0) / 2;
+    for (k = 0; k < 4; k++) {
+        float cx = CX[k] ? x1 - r : x0 + r, cy = CY[k] ? y1 - r : y0 + r;
+        for (i = 0; i <= 8; i++) {
+            double a = (k * 90 + i * 11.25) * 3.14159265358979 / 180;
+            p[n++] = cx + r * (float)cos(a);
+            p[n++] = cy + r * (float)sin(a);
+        }
+    }
+}
+
+static void rrect(NuiCanvas *c, float x0, float y0, float x1, float y1, float r, uint32_t rgb, int opacity)
+{
+    float p[72];
+    rrect_pts(p, x0, y0, x1, y1, r);
+    poly(c, p, 36, rgb, opacity);
+}
+
+/* Word wrap into at most WRAP_N lines of maxw; a word longer than a line is cut. Returns the line count. */
+#define WRAP_N 4
+#define WRAP_L 96
+static int wrap(NuiCanvas *c, const char *s, float size, int style, float maxw, char out[][WRAP_L], int maxn,
+                float *widest)
+{
+    char cur[WRAP_L], t[WRAP_L];
+    size_t len = 0;
+    int n = 0;
+    *widest = 0;
+    cur[0] = 0;
+    for (;;) {
+        const char *w;
+        size_t wl;
+        while (*s == ' ') s++;
+        if (!*s) break;
+        for (w = s, wl = 0; w[wl] && w[wl] != ' '; wl++) {}
+        if (wl > WRAP_L - 2) wl = WRAP_L - 2;
+        if (len + 1 + wl < WRAP_L) {
+            memcpy(t, cur, len);
+            if (len) t[len] = ' ';
+            memcpy(t + len + (len ? 1 : 0), w, wl);
+            t[len + (len ? 1 : 0) + wl] = 0;
+            if (tw(c, t, size, style, 1) <= maxw) {
+                len = strlen(t); memcpy(cur, t, len + 1); s = w + wl; continue;
+            }
+        }
+        if (len) {                                    /* the line is full */
+            if (n == maxn) break;
+            memcpy(out[n++], cur, len + 1);
+            len = 0; cur[0] = 0;
+            continue;
+        }
+        /* one word longer than a line: as many characters as fit */
+        for (len = 1; len < wl; len++) {
+            memcpy(t, w, len + 1); t[len + 1] = 0;
+            if (tw(c, t, size, style, 1) > maxw) break;
+        }
+        memcpy(cur, w, len); cur[len] = 0;
+        s = w + len;
+        if (n == maxn) break;
+        memcpy(out[n++], cur, len + 1);
+        len = 0; cur[0] = 0;
+    }
+    if (len && n < maxn) memcpy(out[n++], cur, len + 1);
+    else if (len || *s) {                             /* more than fits: end the last line with dots */
+        size_t l = strlen(out[n - 1]);
+        if (l > 3) memcpy(out[n - 1] + l - 3, "...", 4);
+    }
+    {
+        int i;
+        for (i = 0; i < n; i++) {
+            float x = tw(c, out[i], size, style, 1);
+            if (x > *widest) *widest = x;
+        }
+    }
+    return n;
+}
+
+/* A message bubble with its tail at the bottom corner; returns its height. bottom: y of its lower edge. */
+static float bubble(NuiCanvas *c, float bottom, float xl, float xr, float top_limit, int mine, const char *s,
+                    float size, float maxw)
+{
+    const float padx = 13, pady = 6, lh = size * 1.3f;
+    char ln[WRAP_N][WRAP_L];
+    float widest, bw, bh, x0, x1, y0;
+    uint32_t fill = mine ? 0x0A84FF : 0xE5E5EA, ink = mine ? 0xFFFFFF : 0x111114;
+    int n = wrap(c, s, size, NUI_REG, maxw, ln, WRAP_N, &widest), i;
+    if (!n) return 0;
+    bw = widest + 2 * padx; bh = n * lh + 2 * pady;
+    if (bottom - bh < top_limit) return -1;
+    y0 = bottom - bh;
+    if (mine) { x1 = xr; x0 = x1 - bw; } else { x0 = xl; x1 = x0 + bw; }
+    rrect(c, x0, y0, x1, bottom, 18, fill, 255);
+    if (mine) triangle(c, x1 - 10, bottom - 14, x1 + 7, bottom + 1, x1 - 18, bottom - 2, fill);
+    else triangle(c, x0 + 10, bottom - 14, x0 - 7, bottom + 1, x0 + 18, bottom - 2, fill);
+    for (i = 0; i < n; i++)
+        text(c, x0 + padx, y0 + pady + lh * i + lh / 2, ln[i], size, ink, NUI_REG, 1, AL, 0, 0);
+    return bh;
+}
+
+/* A dark key cap with a button's name, then what it does; right: the cap ends at x, the words before it. */
+static void keycap(NuiCanvas *c, float x, float y, const char *key, const char *what, int right)
+{
+    float w = tw(c, key, 12, NUI_BOLD, 1) + 12, x0 = right ? x - w : x;
+    rrect(c, x0, y - 10, x0 + w, y + 10, 6, 0x282E3A, 255);
+    text(c, x0 + 6, y, key, 12, 0xFFFFFF, NUI_BOLD, 1, AL, 0, 0);
+    if (right) text(c, x0 - 6, y, what, 13.5f, 0x464E5A, NUI_REG, 1, AR, 0, 0);
+    else text(c, x0 + w + 6, y, what, 13.5f, 0x464E5A, NUI_REG, 1, AL, 0, 0);
+}
+
+/* The pad's letter dial (see online_menu.c om_pad), over the bubbles: 8 slices around a puck, the slice the
+ * left stick points at in gold with its letters on the face buttons; the words to take above the message box. */
+static void dial(NuiCanvas *c, const NuiChat *ch)
+{
+    static const char KEY[4] = { 'A', 'B', 'X', 'Y' };              /* bottom, right, left, top */
+    static const float DX[4] = { 0, 1, -1, 0 }, DY[4] = { 1, 0, 0, -1 };
+    const float cx = 400, cy = 312, R = 92, r0 = 28;
+    float p[2 * 40];
+    int i, k;
+    for (i = 0; i < 8; i++) {
+        double a0 = (-90 + i * 45 - 22.5) * 3.14159265358979 / 180, a1 = a0 + 45 * 3.14159265358979 / 180;
+        int n = 0;
+        for (k = 0; k <= 16; k++) { double a = a0 + (a1 - a0) * k / 16; p[n++] = cx + R * (float)cos(a); p[n++] = cy + R * (float)sin(a); }
+        for (k = 0; k <= 2; k++) { double a = a1 - (a1 - a0) * k / 2; p[n++] = cx + r0 * (float)cos(a); p[n++] = cy + r0 * (float)sin(a); }
+        poly(c, p, n / 2, i == ch->dial_slice ? 0xFFD65A : i % 2 ? 0xE2E7EF : 0xEAEEF4, 255);
+        outline(c, p, n / 2, 1, 0xC8CFDA, 255);
+    }
+    circle_pts(p, 32, cx, cy, r0 - 3);
+    poly(c, p, 32, 0x181C24, 255);
+    {
+        float dx = 0, dy = 0;
+        if (ch->dial_slice >= 0) {
+            double a = (-90 + ch->dial_slice * 45) * 3.14159265358979 / 180;
+            dx = 13 * (float)cos(a); dy = 13 * (float)sin(a);
+        }
+        circle_pts(p, 24, cx + dx, cy + dy, 7);
+        poly(c, p, 24, 0xFFC428, 255);
+    }
+    for (i = 0; i < 8; i++) {
+        double a = (-90 + i * 45) * 3.14159265358979 / 180;
+        float mx = cx + 62 * (float)cos(a), my = cy + 62 * (float)sin(a);
+        int big = i == ch->dial_slice;
+        float off = big ? 17.f : 13.f;
+        for (k = 0; k < 4 && NUI_DIAL[i][k]; k++) {
+            char s[2] = { NUI_DIAL[i][k], 0 };
+            float x = mx + DX[k] * off, y = my + DY[k] * off;
+            uint32_t col = pad_col(KEY[k]);
+            if (ch->dial_caps && s[0] >= 'a' && s[0] <= 'z') s[0] = (char)(s[0] - 32);
+            if (big) {
+                circle_pts(p, 24, x, y, 11);
+                poly(c, p, 24, col, 255);
+                text(c, x, y + 0.5f, s, 15, s_pad_style == 0 && (KEY[k] == 'A' || KEY[k] == 'Y') ? 0x0C1E08 : 0xFFFFFF,
+                     NUI_BOLD, 1, AC, 0, 0);
+            } else
+                text(c, x, y, s, 13.5f, mix(col, 0x000000, 0.25f), NUI_SEMI, 1, AC, 0, 0);
+        }
+    }
+    keycap(c, 180, 236, "L-STICK", "letters", 0);
+    keycap(c, 180, 262, pad_name(PB_LB), "delete", 0);
+    keycap(c, 180, 288, pad_name(PB_RB), "space", 0);
+    keycap(c, 180, 314, pad_name(PB_LT), ch->dial_caps ? "small" : "capitals", 0);
+    keycap(c, 180, 340, pad_name(PB_START), "send", 0);
+    keycap(c, 180, 366, pad_name(PB_BACK), "done", 0);
+    keycap(c, 180, 392, "R-STICK", "a word", 0);
+    {   /* the words: flick the right stick left, up or right */
+        const float cw = 104, gap = 8, x = 336 - (3 * cw + 2 * gap) / 2;
+        for (i = 0; i < ch->nwords && i < 3; i++) {
+            float x0 = x + i * (cw + gap), x1 = x0 + cw, ax = x0 + 16, ay = 435;
+            rrect_pts(p, x0, 424, x1, 446, 11);
+            poly(c, p, 36, 0xFFFFFF, 255);
+            outline(c, p, 36, 1.4f, 0x0A84FF, 255);
+            if (i == 0) triangle(c, ax - 5, ay, ax + 4, ay - 5, ax + 4, ay + 5, 0x0A84FF);
+            else if (i == 1) triangle(c, ax, ay - 5, ax + 5, ay + 4, ax - 5, ay + 4, 0x0A84FF);
+            else triangle(c, ax + 5, ay, ax - 4, ay - 5, ax - 4, ay + 5, 0x0A84FF);
+            text(c, (x0 + x1) / 2 + 6, ay, ch->words[i], 14, 0x141820, NUI_SEMI, 1, AC, 0, cw - 30);
+        }
+    }
+}
+
+/* The messages, newest at the bottom (y), up to `top`: across the page, or in the column beside the dial. */
+static void chat_lines(NuiCanvas *c, const NuiChat *ch, float xl, float xr, float y, float top, float size, float maxw)
+{
+    int i;
+    for (i = ch->nlines - 1; i >= 0; i--) {
+        const NuiChatLine *l = &ch->lines[i];
+        float h;
+        if (l->who == 2) {
+            if (y - 20 < top) break;
+            text(c, (xl + xr) / 2, y - 10, l->text, size - 3, 0x78808C, NUI_REG, 1, AC, 0, xr - xl);
+            y -= 27;
+            continue;
+        }
+        h = bubble(c, y, xl, xr, top, l->who == 1, l->text, size, maxw);
+        if (h < 0) break;
+        y -= h + 7;
+    }
+}
+
+static void page_chat(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
+{
+    const NuiChat *ch = s->chat;
+    const float x0 = 168, y0 = 158, x1 = 792, y1 = 498;
+    float y = 444, p[72];
+    int msg_row = s->nrows - 1;
+    panel(c, 150, 150, 810, 562, 205, 0);
+    rrect(c, x0, y0, x1, y1, 16, 0xF4F6FA, 255);
+    text(c, 480, 178, ch->title, 21, 0x141820, NUI_BOLD, 1, AC, 0, x1 - x0 - 40);
+    text(c, 480, 200, ch->status, 14, 0x6E7682, NUI_REG, 1, AC, 0, x1 - x0 - 40);
+    line(c, x0 + 10, 216, x1 - 10, 216, 1.2f, 0xD6DBE3, 255);
+    if (ch->dial) {   /* the dial on the left, the chat beside it */
+        dial(c, ch);
+        line(c, 512, 226, 512, 440, 1.2f, 0xD6DBE3, 255);
+        chat_lines(c, ch, 530, 774, y, 222, 14.5f, 196);
+    } else chat_lines(c, ch, 186, 774, y, 222, 17, 360);
+    /* the input: a pill (the game's gold edge when it has the cursor) and the round send button */
+    rrect_pts(p, 186, 454, 728, 490, 18);
+    poly(c, p, 36, 0xFFFFFF, 255);
+    outline(c, p, 36, ch->input_sel ? 2.4f : 1.2f, ch->input_sel ? 0xFFC428 : 0xC8CED8, 255);
+    if (ch->input && ch->input[0] && strcmp(ch->input, "_"))
+        text(c, 204, 472, ch->input, 18, 0x141820, NUI_REG, 1, AL, 0, 728 - 204 - 18);
+    else {
+        text(c, 204, 472, "Type a message", 18, 0x9AA2AE, NUI_REG, 1, AL, 0, 0);
+        if (ch->input_sel) text(c, 204 + tw(c, "Type a message", 18, NUI_REG, 1) + 2, 472, "_", 18, 0x141820, NUI_REG, 1, AL, 0, 0);
+    }
+    hit(c, hits, NUI_HIT_ROW, msg_row, 0, 186, 454, 728, 490);
+    circle_pts(p, 32, 756, 472, 18);
+    poly(c, p, 32, 0x0A84FF, 255);
+    triangle(c, 750, 463, 765, 472, 750, 481, 0xFFFFFF);
+    hit(c, hits, NUI_HIT_ROW, NUI_CHAT_SEND, 0, 736, 452, 778, 492);
+}
+
 static void footer(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
 {
     footer_bar(c, 22, 580, 916);
@@ -629,11 +918,17 @@ void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
     int i;
     if (hits) hits->n = 0;
     P = s->light && !s->f1 ? &PAL_LIGHT : &PAL_DARK;
+    {   /* NHL_PAD_STYLE=0/1/2: draw that pad's buttons whatever is plugged in (screenshots, tests) */
+        static int force = -2;
+        if (force == -2) { const char *e = getenv("NHL_PAD_STYLE"); force = e && *e ? atoi(e) : -1; }
+        if (force >= 0) s_pad_style = force == 1 || force == 2 ? force : 0;
+    }
     if (s->f1) { c->ox += 6 * c->s; c->oy += 6 * c->s; }
     background(c);
     titlebar(c, 16, 22, 928, "SETTINGS", 30);
     tabs(c, hits, s->page == NUI_PAGE_CONTROLS ? 22.f : 150.f, 104, s);
     if (s->page == NUI_PAGE_CONTROLS) page_controls(c, s, hits);
+    else if (s->chat) page_chat(c, s, hits);
     else page_rows(c, s, hits);
     footer(c, s, hits);
     if (s->f1) {
@@ -676,6 +971,26 @@ void nui_settings(NuiCanvas *c, const NuiSettings *s, NuiHits *hits)
         ring_pts[26] = 28; ring_pts[27] = 6;
         poly_g(c, ring_pts, 14, CHROME, 4, 255);
     }
+}
+
+/* ---- the chat pop-up over the game (online) ------------------------------------------------------- */
+void nui_toast(NuiCanvas *c, const char *name, const char *msg)
+{
+    char ln[2][WRAP_L];
+    float widest, p[72];
+    int n, i;
+    P = &PAL_DARK;
+    rrect_pts(p, 2, 2, NUI_TOAST_W - 2, NUI_TOAST_H - 2, 18);
+    poly2(c, p, 36, 0x16305C, 0x0A1834, 238);
+    outline(c, p, 36, 2, GOLD, 255);
+    circle_pts(p, 32, 40, NUI_TOAST_H / 2.f, 22);
+    poly(c, p, 32, 0x0A84FF, 255);
+    rrect(c, 28, NUI_TOAST_H / 2.f - 11, 52, NUI_TOAST_H / 2.f + 6, 6, 0xFFFFFF, 255);   /* a speech bubble */
+    triangle(c, 32, NUI_TOAST_H / 2.f + 4, 32, NUI_TOAST_H / 2.f + 12, 40, NUI_TOAST_H / 2.f + 4, 0xFFFFFF);
+    text(c, 76, 24, name, 17, GOLD, NUI_BOLD, 1.08f, AL, 1, NUI_TOAST_W - 96);
+    n = wrap(c, msg, 17, NUI_REG, NUI_TOAST_W - 96, ln, 2, &widest);
+    for (i = 0; i < n; i++)
+        text(c, 76, 50.f + i * 22, ln[i], 17, WHITE, NUI_REG, 1, AL, 1, 0);
 }
 
 void nui_quit(NuiCanvas *c, int sel, NuiHits *hits)
@@ -808,6 +1123,50 @@ void nui_update(NuiCanvas *c, const NuiUpdate *u, NuiHits *hits)
         pad(c, 176, 347, 'A', 12);
         text(c, 194, 346, "Keep playing (Enter)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
     }
+}
+
+void nui_netlost(NuiCanvas *c, const NuiNetLost *u, NuiHits *hits)
+{
+    float plate[12] = { 66, 6, 454, 6, 498, 48, 454, 90, 66, 90, 22, 48 };
+    float sub[8] = { 86, 58, 434, 58, 452, 84, 68, 84 };
+    float well[8] = { 70, 196, 450, 196, 450, 212, 70, 212 };
+    static const char *const waiting[2] = { "Keep waiting", "Stop waiting" };
+    static const char *const gone[2] = { "Keep playing on my own", "Quit the game" };
+    char line[96];
+    int i, left = u->stage == NUI_NET_LEFT;
+    P = &PAL_DARK;
+    if (hits) hits->n = 0;
+    poly_g(c, plate, 6, CHROME, 4, 255);
+    outline(c, plate, 6, 2, 0x282E38, 255);
+    text(c, 260, 33, left ? "Disconnected" : "Connection", 30, WHITE, NUI_BOLD, 1.18f, AC, 1, 400);
+    poly2(c, sub, 4, left ? 0x8C1C2C : 0x1E6E82, left ? 0x4A0E18 : 0x0A3244, 255);
+    text(c, 260, 71, "Online game", 16, WHITE, NUI_SEMI, 1.12f, AC, 1, 0);
+    panel(c, 40, 104, 470, 312, 238, 1);
+    if (left) {
+        snprintf(line, sizeof line, "%s left the game", u->name && u->name[0] ? u->name : "Your friend");
+        text(c, 255, 132, line, 19, TEALTXT, NUI_SEMI, 1.14f, AC, 1, 400);
+        text(c, 255, 158, "The online match is over.", 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 400);
+    } else {
+        float x1, all = (float)(u->waited + u->left);
+        snprintf(line, sizeof line, "Waiting for %s ...", u->name && u->name[0] ? u->name : "your friend");
+        text(c, 255, 128, line, 19, TEALTXT, NUI_SEMI, 1.14f, AC, 1, 400);
+        snprintf(line, sizeof line, "No signal for %d s. Giving up in %d s.", u->waited, u->left);
+        text(c, 255, 154, line, 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 400);
+        text(c, 255, 176, "The game goes on by itself when it comes back.", 13.5f, TEXT, NUI_REG, 1.04f, AC, 1, 410);
+        poly(c, well, 4, WELL, 255);
+        x1 = 72 + (446 - 72) * (all > 0 ? u->left / all : 0);
+        if (x1 > 73) rect(c, 72, 198, x1, 210, 0x8CD2FF, 255);
+        outline(c, well, 4, 1.4f, WELLEDGE, 255);
+    }
+    for (i = 0; i < 2; i++) {
+        NuiRow r;
+        memset(&r, 0, sizeof r);
+        r.label = left ? gone[i] : waiting[i];
+        row(c, hits, i, 110, 226.f + i * 44, 404, 36, &r, u->sel == i);
+    }
+    rect(c, 150, 332, 370, 362, 0x0A101A, 200);
+    pad(c, 200, 347, 'A', 12);
+    text(c, 218, 346, "Select (Enter)", 16, WHITE, NUI_SEMI, 1.14f, AL, 1, 0);
 }
 
 /* ---- keys ------------------------------------------------------------------------------------------ */

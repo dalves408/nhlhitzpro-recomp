@@ -697,15 +697,19 @@ static void events(void)
 {
     SDL_Event e;
 #ifdef HITZ_SDL3
-    {   /* No mouse pointer over the game. Wayland can bring it back (after a switch to full screen, or when
-         * the pointer re-enters the window), so it is checked every frame; in full screen the pointer is also
-         * locked to the window (relative mouse mode), which keeps a trackpad from drawing one at all. */
-        static int fs_prev=-1,logged;
-        int fs=(SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN)!=0;
-        if(fs!=fs_prev){SDL_SetWindowRelativeMouseMode(window,fs?true:false);fs_prev=fs;
-            fprintf(stderr,"[GL] mouse pointer: %s\n",fs?"locked to the window (full screen)":"hidden over the window");}
-        if(SDL_CursorVisible()){SDL_HideCursor();if(logged++<3)fprintf(stderr,"[GL] mouse pointer came back; hidden again\n");}
+    {   /* No mouse pointer over the game, except while the F1 menu is up (it takes clicks). Wayland can bring the
+         * pointer back (after a switch to full screen, or when it re-enters the window), so it is checked every frame;
+         * in full screen, outside the menu, the pointer is also locked to the window (relative mouse mode), which
+         * keeps a trackpad from drawing one at all. */
+        static int rel_prev=-1,show_prev=-1,logged;
+        int show=ov_mode==2,rel=!show&&(SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN)!=0;
+        if(rel!=rel_prev){SDL_SetWindowRelativeMouseMode(window,rel?true:false);rel_prev=rel;}
+        if(show!=show_prev){if(show)SDL_ShowCursor();else SDL_HideCursor();show_prev=show;
+            fprintf(stderr,"[GL] mouse pointer: %s\n",show?"shown (F1 menu)":rel?"locked to the window (full screen)":"hidden over the window");}
+        else if(!show&&SDL_CursorVisible()){SDL_HideCursor();if(logged++<3)fprintf(stderr,"[GL] mouse pointer came back; hidden again\n");}
     }
+#else
+    {static int show_prev=-1;int show=ov_mode==2;if(show!=show_prev){SDL_ShowCursor(show?SDL_ENABLE:SDL_DISABLE);show_prev=show;}}
 #endif
     while(SDL_PollEvent(&e)){
         if(e.type==SDL_QUIT)exit(0);
@@ -717,9 +721,10 @@ static void events(void)
     }
 }
 #include "gl_frame_profile.inc"
+static Target *net_pic;static Uint32 net_last_flip;
 static void flip(void)
 {
-    init();events();sk_poll();Target *r=NULL;unsigned captured=0;
+    init();events();sk_poll();net_poll();net_last_flip=SDL_GetTicks();Target *r=NULL;unsigned captured=0;
     for(int i=0;i<32;i++){
         Target *candidate=&targets[i];
         if(!candidate->uses)continue;
@@ -742,7 +747,8 @@ static void flip(void)
             glBindFramebuffer(GL_READ_FRAMEBUFFER,r->fbo);SDL_Surface *img=SDL_CreateRGBSurfaceWithFormat(0,r->w*scale,r->h*scale,32,SDL_PIXELFORMAT_RGB888);
             if(img){glReadPixels(0,0,img->w,img->h,GL_BGRA,GL_UNSIGNED_BYTE,img->pixels);char path[4096];snprintf(path,sizeof(path),"%sgl_%06llu.bmp",dump,(unsigned long long)flips);SDL_SaveBMP(img,path);SDL_FreeSurface(img);captured=1;}
         }
-        if(present_hz>0&&!cap_sync){
+        extern int netplay_fast(void);int ffw=netplay_fast();   /* online startup race (netplay.c): every 8th frame shown, no waiting */
+        if(present_hz>0&&!cap_sync&&!ffw){
             struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
             uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
             uint64_t period=(uint64_t)(1e9/present_hz);
@@ -752,8 +758,10 @@ static void flip(void)
             ts.tv_sec=(time_t)(next_present_ns/1000000000ull);ts.tv_nsec=(long)(next_present_ns%1000000000ull);
             {uint64_t s0=prof_on>0?prof_now():0;clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&ts,NULL);if(prof_on>0)prof_sleep_ns+=prof_now()-s0;}
         }
-        if(ov_mode&&!ov_paused){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);if(ov_mode==2&&ov_page==2&&om_tick())ov_dirty=1;ov_draw(w,h);}   /* online: the menu over the running game */
-        {uint64_t s0=prof_on>0?prof_now():0;SDL_GL_SwapWindow(window);if(prof_on>0)prof_swap_ns+=prof_now()-s0;}
+        om_poll();   /* the lobby: the host started the game (menu open or not) */
+        if(ov_mode&&!ov_paused){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);ov_pad_poll();if(ov_mode==2&&ov_page==2&&om_tick())ov_dirty=1;ov_draw(w,h);}   /* online: the menu over the running game */
+        else if(!ov_mode){int w,h;SDL_GL_GetDrawableSize(window,&w,&h);ov_toast(w,h);}   /* the chat pop-up over the game */
+        if(!ffw||(flips&7)==0){uint64_t s0=prof_on>0?prof_now():0;SDL_GL_SwapWindow(window);if(prof_on>0)prof_swap_ns+=prof_now()-s0;}
         {static long at=-2;static int am;static char ob[512];if(at==-2){const char *o=getenv("RECOMP_OVERLAY_AT");at=-1;if(o){snprintf(ob,sizeof ob,"%s",o);char *sc=strchr(ob,';');if(sc)*sc=0;at=atol(ob);am=strstr(ob,"settings")?2:1;}}
          if(at>=0&&flips>=(uint64_t)at){at=-1;fprintf(stderr,"[GL-OVERLAY] hook %s\n",ob);ov_open(am);const char *o=ob;if(am==2&&strstr(o,"hires")){ov_sel=IT_HIRES;set_put(IT_HIRES,!s_hires);}
              if(am==2&&strstr(o,"online")){ov_page=2;om_open();ov_sel=0;om_set_sel(0);ov_dirty=1;}   /* "...settings,online[,start]": the ONLINE tab, and START / LEAVE ONLINE (below) */
@@ -763,6 +771,7 @@ static void flip(void)
               if(cl){ov_settings_close();if(ye){ov_qsel=1;ov_action(OV_OK);}else if(la)ov_action(OV_BACK);}
               if(am==2&&strstr(o,"online")&&strstr(o,"start")){ov_online_after(om_start());}}}}   /* after the next step is handed on: the restart keeps it */   /* test hook (item 24/25) */   /* "...settings,hires": also toggle Hi-res (writes settings.ini) */   /* test hook: open an overlay at a flip */
         if(!ov_mode&&!netplay_on())upd_open_poll();   /* the update menu, once, when the background check found a newer version */
+        net_pic=r;   /* the connection screen is drawn over it while the game is held (hitz_gl_idle) */
         if(ov_mode&&ov_paused)ov_pause(r);
     }
     hitz_gl_pack_pump(flips);
@@ -848,3 +857,21 @@ static void blit(uint32_t src,uint32_t dst,uint32_t w,uint32_t h)
         if(a->ms)glBlitFramebuffer(0,0,w*scale,h*scale,0,0,w*scale,h*scale,GL_COLOR_BUFFER_BIT,GL_NEAREST);b->dirty=0;}
 }
 void backend_gl_register(void){nv2a_backend_register(&backend);nv2a_blit_register(blit);}
+
+/* The GPU thread with nothing to draw (overrides/linux/xbox_memory_layout.c, every pass): an online game held for the
+ * other player (netplay.c). The connection screen is kept up to date and drawn over the last picture. */
+void hitz_gl_idle(void)
+{
+    static Uint32 last;Uint32 now;
+    if(!window)return;
+    now=SDL_GetTicks();
+    if(now-net_last_flip<100||now-last<30)return;
+    last=now;
+    net_poll();
+    if(ov_mode!=5)return;
+    events();ov_pad_poll();
+    if(ov_mode!=5)return;
+    {int w,h;SDL_GL_GetDrawableSize(window,&w,&h);
+     if(net_pic)ov_blit_frame(net_pic,w,h);else{glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
+     ov_draw(w,h);SDL_GL_SwapWindow(window);}
+}
