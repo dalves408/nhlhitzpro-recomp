@@ -16,7 +16,7 @@
   <a href="https://decompbuddy.com/games"><img src="https://decompbuddy.com/badge.svg" alt="Listed on Decomp Buddy" height="48"></a>
 </p>
 
-A native Windows and Linux build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. The intro movies, menus, team select and full matches all play, in widescreen, at up to 5x the Xbox's resolution and up to 240 fps.
+A native Windows and Linux build of **NHL Hitz Pro** (original Xbox, 2003, USA release), made by statically recompiling the game with the [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) toolkit. The intro movies, menus, team select and full matches all play, in widescreen, at up to 5x the Xbox's resolution and up to 240 fps, with up to four players on one PC or two players [online](#play-online), Windows and Linux together.
 
 > [!IMPORTANT]
 > This project contains **no game content**. You need your own copy of the **NHL Hitz Pro (USA)** Xbox disc.
@@ -127,7 +127,7 @@ The first time 1.1.0 or newer starts, saves and settings that an older version k
 
 Up to four controllers work without setup for the four-player game: Xbox 360, Xbox One and Series, PlayStation DualShock 4 and DualSense, Nintendo Switch and most other pads, all through SDL3. They can be plugged in or removed while the game runs, controller N is player N, a pad keeps its player number while it stays plugged in, and rumble works on all of them. The keyboard is an extra input for player 1.
 
-Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to quit?"; No resumes exactly where you left off. The game starts in borderless fullscreen and remembers the last mode you used.
+Esc pauses the game (clocks, timers and sound stop) and asks "Do you want to quit?"; No resumes exactly where you left off. In an online game, Esc and F1 open their menus without pausing. The game starts in borderless fullscreen and remembers the last mode you used.
 
 ## Play online
 
@@ -165,7 +165,7 @@ The host's own controller is player 1 and friends' controllers join after it. Th
 
 ## Settings
 
-Press **F1** (or hold Back and press Start on controller 1) at any time. The game pauses and the settings menu opens; changes apply at once and are saved in `data\settings.ini`.
+Press **F1** (or hold Back and press Start on controller 1) at any time. The game pauses (except online) and the settings menu opens; changes apply at once and are saved in `data\settings.ini`.
 
 <table>
   <tr>
@@ -174,7 +174,7 @@ Press **F1** (or hold Back and press Start on controller 1) at any time. The gam
   </tr>
   <tr>
     <td align="center"><b>Video</b></td>
-    <td align="center"><b>Controls</b> (Tab switches pages)</td>
+    <td align="center"><b>Controls</b> (Tab switches pages; the third, <b>ONLINE</b>, is for <a href="#play-online">online play</a>)</td>
   </tr>
 </table>
 
@@ -190,7 +190,7 @@ Press **F1** (or hold Back and press Start on controller 1) at any time. The gam
 | **Anisotropic filter** | Off up to 16x |
 | **Hi-res textures** | Turns the texture pack on or off while you play |
 
-Use the keyboard (Up/Down, Left/Right, Enter, Esc) or controller 1 (D-pad or left stick, A to confirm, B or Start to close); the mouse and the other controllers do nothing while it is open.
+Use the keyboard (Up/Down, Left/Right, Enter, Esc), the mouse, or controller 1 (D-pad or left stick, A to confirm, B or Start to close); the other controllers do nothing while it is open.
 
 **Settings program:** **NHL Hitz Pro Settings** (`config.exe`, in the install folder and the Start menu) sets the same video options before the game starts. Its **Controls** tab remaps the keyboard: pick an action, click Change key and press the key you want; each action also has an alternate key. Save applies the keys the next time the game starts, and Reset to defaults brings the original layout back. Esc, F11 and Alt+Enter are used by the game itself and can't be assigned. The choices are stored in `data\keymap.ini`.
 
@@ -260,6 +260,7 @@ Work that is not part of the releases lives on its own branches:
 1. `scripts/prepare.py` drives the xboxrecomp pipeline over `default.xbe`: parse, disassemble, identify functions, recover calling conventions, lift to C.
 2. `scripts/tool_runner.py` wraps each stage and injects this game's hooks while the code is lifted.
 3. `native/` is the CMake project. It links the generated C with the toolkit's runtime (kernel, emulated NV2A GPU, audio, input, file system) and adds a Direct3D 11 back end on Windows (`native/src/backend_d3d11.c`) and an OpenGL back end on Linux (`native/src/backend_gl.c`).
+4. Online play (`native/src/netplay.c`) is delay-based lockstep: the recompiled game runs on a virtual clock so it is deterministic, both PCs run it, and at each frame they swap only controller input, with a hash of the game state to check they stay in step.
 
 | Path | Contents |
 |---|---|
